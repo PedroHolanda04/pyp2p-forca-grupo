@@ -1,0 +1,8 @@
+{
+  "grupo": "<NUMERO_DO_GRUPO>",
+  "integrantes": [
+    {"nome": "<NOME_COMPLETO_1>", "matricula": "<MATRICULA_1>"},
+    {"nome": "<NOME_COMPLETO_2>", "matricula": "<MATRICULA_2>"},
+    {"nome": "<NOME_COMPLETO_3>", "matricula": "<MATRICULA_3>"}
+  ]
+}

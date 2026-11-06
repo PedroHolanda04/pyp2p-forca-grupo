@@ -1,0 +1,9 @@
+# Fim de linha sempre LF, o padrão do Linux. [ROBUSTEZ]
+# Sem isto, quem clonar pelo Git do Windows (core.autocrlf=true) recebe CRLF,
+# e o bash do WSL quebra nos .sh ("$'\r': command not found").
+* text=auto eol=lf
+
+# Binários: o Git não mexe
+*.pdf binary
+*.png binary
+*.zip binary

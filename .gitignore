@@ -1,0 +1,21 @@
+# Cache do Python
+__pycache__/
+*.py[cod]
+
+# Logs dos peers e dos testes
+*.log
+*.stdout
+
+# Clone do Rendezvous do professor e os dados dele (baixados pelos scripts)
+tools/
+peers.json
+
+# Pacotes gerados
+*.zip
+
+# Ambientes e sistema
+.venv/
+venv/
+.DS_Store
+.vscode/
+.idea/
