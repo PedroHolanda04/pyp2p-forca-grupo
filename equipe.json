@@ -1,8 +1,8 @@
 {
-  "grupo": "<NUMERO_DO_GRUPO>",
+  "grupo": 6,
   "integrantes": [
-    {"nome": "<NOME_COMPLETO_1>", "matricula": "<MATRICULA_1>"},
-    {"nome": "<NOME_COMPLETO_2>", "matricula": "<MATRICULA_2>"},
-    {"nome": "<NOME_COMPLETO_3>", "matricula": "<MATRICULA_3>"}
+    {"nome": "Artur Kohara Guerra", "matricula": "231025181"},
+    {"nome": "Bernardo Gomes Rodrigues", "matricula": "231034190"},
+    {"nome": "Pedro do Nascimento Holanda", "matricula": "232005998"}
   ]
 }

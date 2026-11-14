@@ -3,11 +3,11 @@
 # PyP2P-Forca - Jogo da Forca P2P
 # Redes de Computadores - UnB - 2026/2 - Prof. Marcos F. Caetano
 # >>> EQUIPE (preenchido por scripts/preencher_equipe.py a partir de equipe.json)
-# Grupo: <NUMERO_DO_GRUPO>
+# Grupo: 6
 # Integrantes:
-#   <NOME_COMPLETO_1> - matrícula <MATRICULA_1>
-#   <NOME_COMPLETO_2> - matrícula <MATRICULA_2>
-#   <NOME_COMPLETO_3> - matrícula <MATRICULA_3>
+#   Artur Kohara Guerra - matrícula 231025181
+#   Bernardo Gomes Rodrigues - matrícula 231034190
+#   Pedro do Nascimento Holanda - matrícula 232005998
 # <<< EQUIPE
 # =============================================================================
 """
