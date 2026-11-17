@@ -5,11 +5,11 @@ Especificação: `src/docs/RC202602 - PyP2P-Forca - Especificacao Trabalho.md`
 em [github.com/mfcaetano/pyp2p-rdv](https://github.com/mfcaetano/pyp2p-rdv).
 
 <!-- >>> EQUIPE (preenchido por scripts/preencher_equipe.py a partir de equipe.json) -->
-**Grupo:** `<NUMERO_DO_GRUPO>`
+**Grupo:** 6
 
-- `<NOME_COMPLETO_1>` (matrícula `<MATRICULA_1>`)
-- `<NOME_COMPLETO_2>` (matrícula `<MATRICULA_2>`)
-- `<NOME_COMPLETO_3>` (matrícula `<MATRICULA_3>`)
+- Artur Kohara Guerra (matrícula 231025181)
+- Bernardo Gomes Rodrigues (matrícula 231034190)
+- Pedro do Nascimento Holanda (matrícula 232005998)
 <!-- <<< EQUIPE -->
 
 ## O que é

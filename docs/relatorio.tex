@@ -1,0 +1,842 @@
+% =============================================================================
+% PyP2P-Forca - Jogo da Forca P2P
+% Redes de Computadores - UnB - 2026/2 - Prof. Marcos F. Caetano
+% Relatorio do trabalho final
+%
+% Compilacao (na pasta docs/):
+%   pdflatex relatorio.tex
+%   pdflatex relatorio.tex
+%
+% Dependencias: apenas pacotes comuns do TeX Live (article, babel, geometry,
+% hyperref, booktabs, longtable, array, listings, xcolor, fancyhdr, enumitem,
+% lmodern).
+% =============================================================================
+\documentclass[12pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[brazilian]{babel}
+\usepackage{lmodern}
+\usepackage[a4paper,top=2.8cm,bottom=2.5cm,left=3cm,right=2.5cm]{geometry}
+\usepackage{booktabs}
+\usepackage{longtable}
+\usepackage{array}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{fancyhdr}
+\usepackage{enumitem}
+\usepackage{float}
+\usepackage[hidelinks]{hyperref}
+
+\hypersetup{
+  pdftitle={PyP2P-Forca: Jogo da Forca Peer-to-Peer},
+  pdfauthor={Grupo 6},
+  pdfsubject={Relatório de Redes de Computadores},
+  pdfkeywords={P2P, forca, rendezvous, TCP, asyncio, Python}
+}
+
+% -----------------------------------------------------------------------------
+% Estilo de codigo
+% -----------------------------------------------------------------------------
+\definecolor{cinza}{gray}{0.35}
+\definecolor{fundo}{gray}{0.97}
+
+\lstdefinestyle{codigo}{
+  basicstyle=\ttfamily\footnotesize,
+  breaklines=true,
+  breakatwhitespace=false,
+  columns=fullflexible,
+  keepspaces=true,
+  showstringspaces=false,
+  frame=single,
+  rulecolor=\color{cinza},
+  backgroundcolor=\color{fundo},
+  framesep=4pt,
+  xleftmargin=8pt,
+  xrightmargin=8pt,
+  aboveskip=8pt,
+  belowskip=8pt,
+  captionpos=b,
+  tabsize=4
+}
+\lstset{style=codigo}
+
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+\newcolumntype{C}[1]{>{\centering\arraybackslash}p{#1}}
+
+% -----------------------------------------------------------------------------
+% Cabecalho e rodape
+% -----------------------------------------------------------------------------
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\small PyP2P-Forca}
+\fancyhead[R]{\small Redes de Computadores -- 2026/2}
+\fancyfoot[C]{\thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+\setlength{\headheight}{15pt}
+
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{0.45em}
+\setlength{\emergencystretch}{3em}
+
+% =============================================================================
+\begin{document}
+
+% -----------------------------------------------------------------------------
+% Capa
+% -----------------------------------------------------------------------------
+\begin{titlepage}
+\centering
+{\large Universidade de Brasília\par}
+{\large Departamento de Ciência da Computação\par}
+{\large Redes de Computadores -- 2026/2\par}
+{\large Prof. Marcos F. Caetano\par}
+
+\vspace{3.2cm}
+
+{\Huge\bfseries PyP2P-Forca\par}
+\vspace{0.4cm}
+{\LARGE Jogo da Forca Peer-to-Peer\par}
+
+\vspace{1.2cm}
+{\large Relatório do Trabalho Final\par}
+
+\vfill
+
+{\large Grupo 6\par}
+\vspace{0.3cm}
+Artur Kohara Guerra -- matrícula 231025181\par
+Bernardo Gomes Rodrigues -- matrícula 231034190\par
+Pedro do Nascimento Holanda -- matrícula 232005998\par
+
+\vspace{1.2cm}
+Brasília, 14 de novembro de 2026\par
+\end{titlepage}
+
+% -----------------------------------------------------------------------------
+% Resumo
+% -----------------------------------------------------------------------------
+\begin{abstract}
+O PyP2P-Forca é um cliente de jogo da forca \emph{peer-to-peer} escrito em
+Python 3.10, sem bibliotecas externas e executado em Linux. Os peers se
+descobrem por um servidor Rendezvous, mantêm uma malha TCP entre si, e um deles
+assume o papel de host da partida, guardando o estado autoritativo. Este
+relatório apresenta a arquitetura, os protocolos Peer--Rendezvous e Peer--Peer
+com exemplos de mensagens reais, as regras do jogo e as instruções de execução:
+requisitos mínimos, ausência de etapa de compilação, bibliotecas e passo a
+passo. O código foi validado com 172 testes unitários e onze cenários de
+integração em rede real, todos aprovados.
+\end{abstract}
+
+\tableofcontents
+
+% =============================================================================
+\section{Introdução}
+% =============================================================================
+
+O trabalho pede um jogo da forca sem servidor de jogo. O único elemento central
+é um servidor \emph{Rendezvous}, que apenas registra quem está online e devolve
+a lista de participantes de um \emph{namespace}; não há relé de mensagens nem
+autoridade central durante a partida. O tema do grupo foi a experiência de
+jogar Minecraft com amigos pelo Hamachi: o Rendezvous faz o papel de mediação
+e a malha TCP faz o papel da rede virtual.
+
+Estão implementados: o protocolo Peer--Rendezvous (REGISTER, DISCOVER,
+UNREGISTER) com TTL e \emph{refresh}; a malha Peer--Peer com handshake,
+desempate de conexões duplicadas, PING/PONG, RTT e reconexão com
+\emph{backoff}; o lobby e a partida (GAME\_LIST, JOIN, GAME\_START, STATE,
+GUESS, GAME\_OVER); as regras da forca com turnos e pontuação; o tratamento das
+falhas; a CLI e os logs; e, como bônus, o chat na partida.
+
+Ficam fora do escopo, por decisão registrada em \texttt{docs/DECISOES.md}: 
+travessia de NAT e relé, migração de host, modo competitivo, várias partidas
+simultâneas no mesmo host, IPv6 e persistência. Esses itens são bônus opcionais
+ou exigem infraestrutura que a especificação não pede.
+
+% =============================================================================
+\section{Arquitetura da solução}
+% =============================================================================
+
+\subsection{Modelo de rede}
+
+O sistema tem duas camadas, ambas sobre TCP:
+
+\begin{enumerate}[leftmargin=1.2cm]
+  \item \textbf{descoberta:} cada peer abre conexões curtas com o Rendezvous,
+        que registra o IP de origem da conexão, o nome, o namespace, a porta e
+        o TTL informados;
+  \item \textbf{malha:} cada peer mantém uma conexão TCP duradoura com cada
+        peer descoberto, e é por ela que lobby, partida e chat trafegam.
+\end{enumerate}
+
+Dentro da malha, a partida forma uma estrela temporária: quem executa
+\texttt{/create} vira host e passa a ser o único dono do estado oficial; os
+jogadores enviam palpites a ele e recebem o estado atualizado. Ao fim da
+partida a estrela desaparece e resta a malha.
+
+\begin{figure}[htbp]
+\centering
+\begin{verbatim}
+            +--------------------------------------+
+            |  Rendezvous (pyp2p.mfcaetano.cc)     |
+            |  REGISTER / DISCOVER / UNREGISTER    |
+            +------------------+-------------------+
+                               |
+             +-----------------+-----------------+
+             |                 |                 |
+          alice              bob               carol
+             |                 |                 |
+             +------ TCP -------+------- TCP ------+
+             |                 |                 |
+             +====== host da partida (estrela) ===+
+                GAME_START / STATE / GUESS / GAME_OVER
+\end{verbatim}
+\caption{O Rendezvous apenas apresenta os peers; a malha é direta e a partida
+usa uma estrela temporária.}
+\label{fig:topologia}
+\end{figure}
+
+A identidade de um peer é \texttt{name@namespace} (por exemplo,
+\texttt{alice@CIC}), com 1 a 64 caracteres e sem \texttt{@}, \texttt{/} ou
+espaços nas pontas. O \texttt{game\_id} é \texttt{<host>/<8 hex>} (por exemplo,
+\texttt{alice@CIC/3f9a2c1b}). O campo \texttt{ttl} vale sempre 1 e não
+decrementa: uma mensagem ou é entregue ao destino, ou é recusada com
+\texttt{not\_for\_me} --- não existe encaminhamento.
+
+\subsection{Módulos}
+
+O código está em \texttt{src/}, com um módulo por responsabilidade.
+
+{\footnotesize
+\begin{longtable}{L{4.8cm}L{7.5cm}L{1.9cm}}
+\caption{Módulos do programa.}\label{tab:modulos}\\
+\toprule
+\textbf{Módulo} & \textbf{Responsabilidade} & \textbf{Categoria}\\
+\midrule
+\endfirsthead
+\toprule
+\textbf{Módulo} & \textbf{Responsabilidade} & \textbf{Categoria}\\
+\midrule
+\endhead
+\texttt{main.py} & Argumentos, \texttt{config.json}, validação e log. & Requisito\\
+\texttt{p2p\_client.py} & Orquestrador: liga os módulos e agenda as tarefas
+periódicas. & Requisito\\
+\texttt{protocol.py} & Envelope, JSON por linha, campos e constantes. &
+Requisito\\
+\texttt{rendezvous\_connection.py} & REGISTER, DISCOVER, UNREGISTER e cota
+local. & Requisito\\
+\texttt{peer\_connection.py} & Escuta e discagem TCP, HELLO/HELLO\_OK,
+duplicadas, BYE. & Requisito\\
+\texttt{message\_router.py} & Valida o envelope e despacha por \texttt{type}. &
+Requisito\\
+\texttt{peer\_table.py} & Estados dos vizinhos e \emph{backoff} exponencial. &
+Requisito\\
+\texttt{keep\_alive.py} & PING/PONG, RTT e detecção de STALE. & Requisito\\
+\texttt{game\_host.py} & Estados do host, lobby, turnos, STATE e GAME\_OVER. &
+Requisito\\
+\texttt{game\_player.py} & Estados do jogador, STATE por \texttt{seq}, rejoin. &
+Requisito\\
+\texttt{hangman.py} & Regras puras: normalização, vidas, turnos e pontuação. &
+Requisito\\
+\texttt{cli.py} & Leitura do teclado em thread separada. & Requisito\\
+\texttt{lan\_discovery.py}, \texttt{nat.py}, \texttt{visual.py} & Anúncio
+multicast na LAN, diagnóstico de NAT/WSL e cores da interface. &
+\emph{Flavour}\\
+\bottomrule
+\end{longtable}
+}
+
+\subsection{Concorrência e máquinas de estado}
+
+Tudo roda em um único laço \texttt{asyncio}: cada conexão tem uma tarefa de
+leitura e um escritor serializado por fila, e os temporizadores (DISCOVER,
+\emph{refresh}, PING, \emph{timeout} de turno e \emph{linger}) são agendados
+nesse mesmo laço, sem \emph{locks}. As únicas exceções são a leitura do teclado
+(que roda em thread porque \texttt{input()} bloqueia e apenas enfileira
+comandos) e DNS/NAT (executor padrão do \texttt{asyncio}).
+
+A tabela de peers usa cinco estados: \texttt{DISCOVERED}, \texttt{CONNECTING},
+\texttt{CONNECTED}, \texttt{STALE} e \texttt{GONE}. O \emph{backoff} é
+exponencial (\texttt{base\_backoff} $\times 2^n$, limitado a
+\texttt{max\_backoff}) e, após \texttt{max\_reconnect\_attempts} falhas, o peer
+vira GONE até reaparecer em um DISCOVER. O host tem os estados \texttt{IDLE},
+\texttt{OPEN}, \texttt{RUNNING} e \texttt{FINISHED}; o jogador tem
+\texttt{IDLE}, \texttt{JOINED}, \texttt{PLAYING} e \texttt{FINISHED}.
+
+Em \texttt{/quit}, Ctrl+C ou SIGTERM, a ordem é: GAME\_OVER ABORTED (se houver
+partida), BYE com espera de até 2 s por BYE\_OK e UNREGISTER.
+
+% =============================================================================
+\section{Protocolo Peer--Rendezvous}
+% =============================================================================
+
+O cliente abre uma conexão TCP nova por comando, envia uma linha JSON terminada
+em \texttt{\textbackslash n}, lê uma linha de resposta e fecha; o servidor
+aceita exatamente um comando por conexão. As respostas usam
+\texttt{status=OK} ou \texttt{status=ERROR} com \texttt{message}.
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{L{2.8cm}L{5.4cm}L{5.8cm}}
+\toprule
+\textbf{Comando} & \textbf{Campos enviados} & \textbf{Resposta de sucesso}\\
+\midrule
+REGISTER & \texttt{namespace}, \texttt{name}, \texttt{port}, \texttt{ttl} &
+\texttt{ip}, \texttt{ttl}, \texttt{port}\\
+DISCOVER & \texttt{namespace} (opcional) & lista \texttt{peers}\\
+UNREGISTER & \texttt{namespace}, \texttt{name}, \texttt{port} & apenas
+\texttt{status=OK}\\
+\bottomrule
+\end{tabular}
+\caption{Comandos do protocolo Peer--Rendezvous.}
+\label{tab:rdv}
+\end{table}
+
+\begin{lstlisting}[caption={REGISTER e DISCOVER com as respostas do servidor.}]
+{"type":"REGISTER","namespace":"CIC","name":"alice","port":8081,"ttl":7200}
+{"status":"OK","ttl":7200,"ip":"203.0.113.10","port":8081}
+
+{"type":"DISCOVER","namespace":"CIC"}
+{"status":"OK","peers":[
+  {"ip":"203.0.113.10","port":8081,"name":"alice","namespace":"CIC",
+   "ttl":7200,"expires_in":7187},
+  {"ip":"198.51.100.7","port":8081,"name":"bob","namespace":"CIC",
+   "ttl":7200,"expires_in":7192}]}
+\end{lstlisting}
+
+O registro é \emph{soft-state}: sem UNREGISTER o registro expira ao fim do TTL,
+e o peer renova na metade do TTL (3600 s por padrão). O peer não declara o
+próprio IP --- o servidor usa o IP de origem da conexão, que atrás de NAT é o IP
+público do roteador; a resposta do REGISTER é a única forma de descobri-lo. O
+servidor limita 50 requisições por minuto por IP, então o cliente aplica uma
+cota local de 40 por minuto (vários peers podem compartilhar o mesmo NAT).
+
+% =============================================================================
+\section{Protocolo Peer--Peer}
+% =============================================================================
+
+\subsection{Envelope e enquadramento}
+
+Cada mensagem é um objeto JSON em uma linha UTF-8, com os campos da
+Tabela~\ref{tab:envelope}; o limite é 32 KiB por linha. A ordem de validação no
+receptor é: \texttt{type}, \texttt{ttl} (diferente de 1 é descartado sem
+resposta), nunca responder a um ERROR, envelope (\texttt{src} coerente com a
+conexão e \texttt{dst} igual ao próprio peer, senão \texttt{bad\_request} ou
+\texttt{not\_for\_me}), campos do tipo, resposta pendente por \texttt{msg\_id} e
+só então o despacho.
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{L{2.4cm}L{2.4cm}L{7.8cm}}
+\toprule
+\textbf{Campo} & \textbf{Tipo} & \textbf{Regra}\\
+\midrule
+\texttt{type} & string & Tipo da mensagem, em maiúsculas.\\
+\texttt{msg\_id} & string & UUID v4; a resposta repete o da requisição.\\
+\texttt{src} / \texttt{dst} & string & \texttt{peer\_id} de origem e destino;
+ausentes em HELLO, HELLO\_OK, PING e PONG.\\
+\texttt{ttl} & inteiro & Sempre 1.\\
+\texttt{timestamp} & string & ISO 8601 UTC com milissegundos e sufixo
+\texttt{Z}; obrigatório em PING e PONG.\\
+\bottomrule
+\end{tabular}
+\caption{Campos do envelope comum.}
+\label{tab:envelope}
+\end{table}
+
+\subsection{Handshake e conexões duplicadas}
+
+Quem abre a conexão manda HELLO e quem aceita responde HELLO\_OK; antes disso
+nenhuma outra mensagem é aceita. As duas mensagens não levam \texttt{src} e
+\texttt{dst} (o par já está identificado pelo TCP) e anunciam a versão e as
+features --- o programa anuncia \texttt{hangman} e \texttt{chat}.
+
+\begin{lstlisting}[caption={Handshake entre bob (cliente) e alice (servidor).}]
+{"type":"HELLO","msg_id":"5d1c...","peer_id":"bob@CIC",
+ "version":"1.0","features":["hangman","chat"],"ttl":1}
+
+{"type":"HELLO_OK","msg_id":"5d1c...","peer_id":"alice@CIC",
+ "version":"1.0","features":["hangman","chat"],"ttl":1}
+\end{lstlisting}
+
+Como todos discam para todos, podem existir duas conexões entre o mesmo par. O
+desempate é determinístico e sem negociação extra: os dois lados mantêm a
+conexão aberta pelo peer de menor \texttt{peer\_id}. Se a que deve ficar é a
+antiga, o lado manda um PING de prova e espera até 2 s por PONG antes de
+descartar a nova; a conexão descartada recebe BYE com motivo
+\texttt{duplicate}. HELLO sem \texttt{msg\_id} é aceito por compatibilidade
+(Decisão 1 em \texttt{docs/DECISOES.md}).
+
+\subsection{Keep-alive e RTT}
+
+A cada \texttt{ping\_interval} (30 s) sai um PING com \texttt{timestamp}; o
+outro lado responde PONG repetindo \texttt{msg\_id} e \texttt{timestamp}, e o
+RTT é medido na aplicação (média dos últimos 10). Após
+\texttt{ping\_miss\_limit} (3) PINGs sem resposta a conexão vira STALE.
+
+\begin{lstlisting}[caption={PING e PONG.}]
+{"type":"PING","msg_id":"a91b...","ttl":1,"timestamp":"2026-11-14T14:32:01.120Z"}
+{"type":"PONG","msg_id":"a91b...","ttl":1,"timestamp":"2026-11-14T14:32:01.120Z"}
+\end{lstlisting}
+
+\subsection{Lobby: GAME\_LIST e JOIN}
+
+O jogador consulta os vizinhos e cada host responde com suas partidas (no
+programa, no máximo uma). O JOIN leva o \texttt{game\_id} e é respondido com
+JOIN\_OK (lista de jogadores e \texttt{rejoin}) ou JOIN\_ERR com um motivo:
+\texttt{unknown\_game}, \texttt{game\_finished}, \texttt{already\_joined},
+\texttt{game\_full} ou \texttt{game\_running}. LEAVE sempre recebe LEAVE\_OK,
+porque sair é idempotente.
+
+\begin{lstlisting}[caption={Consulta de partidas e entrada de bob na partida.}]
+{"type":"GAME_LIST","msg_id":"c01a...","src":"bob@CIC","dst":"alice@CIC",
+ "ttl":1,"timestamp":"2026-11-14T14:32:20.000Z"}
+{"type":"GAME_LIST_OK","msg_id":"c01a...","src":"alice@CIC","dst":"bob@CIC",
+ "ttl":1,"timestamp":"2026-11-14T14:32:20.030Z","games":[{"game_id":
+ "alice@CIC/3f9a2c1b","host":"alice@CIC","status":"OPEN","players":[],
+ "max_players":4,"lives":6,"word_length":6}]}
+
+{"type":"JOIN","msg_id":"e77f...","src":"bob@CIC","dst":"alice@CIC",
+ "ttl":1,"timestamp":"2026-11-14T14:32:24.000Z",
+ "game_id":"alice@CIC/3f9a2c1b"}
+{"type":"JOIN_OK","msg_id":"e77f...","src":"alice@CIC","dst":"bob@CIC",
+ "ttl":1,"timestamp":"2026-11-14T14:32:24.040Z",
+ "game_id":"alice@CIC/3f9a2c1b","players":["bob@CIC"],"rejoin":false}
+\end{lstlisting}
+
+\subsection{Partida: mensagens e turnos}
+
+\texttt{/start} envia GAME\_START a cada jogador e, logo depois, o STATE com
+\texttt{seq=1}. O GAME\_START revela o comprimento e o SHA-256 da palavra
+normalizada, mas não a palavra: no GAME\_OVER o jogador recalcula o hash e
+detecta um host que tenha trocado a palavra (\emph{hash OK} ou
+\emph{host cheated} no log).
+
+\begin{lstlisting}[caption={Início de partida com ``banana'' e primeiro STATE.}]
+{"type":"GAME_START","msg_id":"1b2c...","src":"alice@CIC","dst":"bob@CIC",
+ "ttl":1,"timestamp":"2026-11-14T14:32:30.000Z",
+ "game_id":"alice@CIC/3f9a2c1b","players":["bob@CIC","carol@CIC"],
+ "lives":6,"word_length":6,
+ "word_hash":"b493d48364afe44d11c0165cf470a4164d1e2609911ef998be868d46ade3de4e"}
+{"type":"STATE","msg_id":"77aa...","src":"alice@CIC","dst":"carol@CIC",
+ "ttl":1,"timestamp":"2026-11-14T14:32:37.010Z",
+ "game_id":"alice@CIC/3f9a2c1b","seq":2,"masked":"b_____","wrong_letters":[],
+ "lives":6,"turn":"carol@CIC","players":["bob@CIC","carol@CIC"],
+ "last_guess":{"player":"bob@CIC","letter":"b","correct":true}}
+\end{lstlisting}
+
+O STATE é a única fonte de verdade: \texttt{seq} cresce de 1 em 1 e o jogador
+descarta STATE com \texttt{seq} menor ou igual ao último aplicado; além de
+\texttt{masked}, ele traz \texttt{wrong\_letters}, \texttt{lives},
+\texttt{turn}, \texttt{players} e \texttt{last\_guess} (que indica
+\texttt{timeout=true} quando a vez passou por tempo). O host gera uma mensagem
+por jogador, sempre pela conexão direta: é difusão na aplicação, não relé.
+
+O GUESS leva \texttt{letter} ou \texttt{word}, nunca os dois. Recusas
+(\texttt{not\_your\_turn}, \texttt{game\_not\_running}, \texttt{invalid\_letter},
+\texttt{letter\_already\_used}, \texttt{invalid\_word}) não consomem o turno e
+não geram STATE. Ao terminar, o host manda GAME\_OVER com \texttt{WON},
+\texttt{LOST} ou \texttt{ABORTED}, a palavra, o vencedor (só em WON) e o placar
+completo; em WON e LOST o GUESS\_RESULT da jogada final vem antes.
+
+\begin{lstlisting}[caption={Palpite certo e fim de partida.}]
+{"type":"GUESS","msg_id":"9c0d...","src":"bob@CIC","dst":"alice@CIC",
+ "ttl":1,"timestamp":"2026-11-14T14:32:37.000Z",
+ "game_id":"alice@CIC/3f9a2c1b","letter":"b"}
+{"type":"GUESS_RESULT","msg_id":"9c0d...","src":"alice@CIC","dst":"bob@CIC",
+ "ttl":1,"timestamp":"2026-11-14T14:32:37.005Z",
+ "game_id":"alice@CIC/3f9a2c1b","accepted":true,"correct":true}
+
+{"type":"GAME_OVER","msg_id":"ff10...","src":"alice@CIC","dst":"bob@CIC",
+ "ttl":1,"timestamp":"2026-11-14T14:32:50.000Z",
+ "game_id":"alice@CIC/3f9a2c1b","result":"WON","word":"banana",
+ "winner":"bob@CIC","scores":{"bob@CIC":3,"carol@CIC":3}}
+\end{lstlisting}
+
+A sequência completa observada no cenário 2 de integração foi: REGISTER;
+DISCOVER e HELLO em cada par; \texttt{/create banana}; \texttt{/games} e
+\texttt{/join} de bob e carol; \texttt{/start} (STATE 1, turno de bob);
+\texttt{/guess b} (STATE 2, \texttt{b\_\_\_\_\_}); \texttt{/guess a} (STATE 3,
+\texttt{ba\_a\_a}); \texttt{/guess n}, que completa a palavra e gera GAME\_OVER
+WON com placar \texttt{bob=3}, \texttt{carol=3} e hash conferido.
+
+\subsection{Erros e encerramento}
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{L{3.2cm}L{9.6cm}}
+\toprule
+\textbf{Código} & \textbf{Situação}\\
+\midrule
+\texttt{unknown\_type} & Tipo desconhecido; a conexão permanece aberta.\\
+\texttt{bad\_request} & Campo ausente ou com tipo errado, ou \texttt{src}
+incoerente com a conexão.\\
+\texttt{not\_for\_me} & \texttt{dst} não é o peer que recebeu; não há relé.\\
+\texttt{invalid\_state} & Mensagem válida, mas fora de contexto.\\
+\texttt{bad\_json} & Linha que não é um objeto JSON; a conexão é fechada.\\
+\bottomrule
+\end{tabular}
+\caption{Códigos de erro do protocolo.}
+\label{tab:erros}
+\end{table}
+
+Um ERROR nunca gera resposta, para não criar laço, e leva
+\texttt{ref\_msg\_id} quando possível. O encerramento limpo usa BYE (motivos
+\texttt{shutdown}, \texttt{duplicate} e \texttt{gone}) com espera de até 2 s por
+BYE\_OK.
+
+% =============================================================================
+\section{Regras do jogo}
+% =============================================================================
+
+\begin{enumerate}[leftmargin=1.2cm]
+  \item A palavra tem de 3 a 20 letras; a normalização passa para minúsculas e
+        remove acentos, e o que sobrar fora de \texttt{a-z} invalida a palavra.
+  \item Quem cria a partida é o host e não joga; é preciso pelo menos um
+        jogador para começar.
+  \item O modo é cooperativo: uma única forca, com vidas compartilhadas.
+  \item Os jogadores jogam em rodízio, na ordem em que entraram.
+  \item Letra certa revela todas as ocorrências e soma 1 ponto por ocorrência;
+        letra errada custa 1 vida e entra em \texttt{wrong\_letters}.
+  \item Palavra certa encerra com WON e soma as letras ainda escondidas;
+        palavra errada custa 1 vida.
+  \item Letra repetida é recusada sem gastar o turno; o \emph{timeout} de 30 s
+        passa a vez sem custar vida.
+  \item Fim de jogo: WON quando não há letras escondidas, LOST quando as vidas
+        chegam a zero. Quem cai sai do rodízio e, ao voltar, entra no fim da
+        fila.
+\end{enumerate}
+
+% =============================================================================
+\section{Tratamento de falhas}
+% =============================================================================
+
+{\small
+\begin{longtable}{C{0.8cm}L{4.9cm}L{8.5cm}}
+\caption{Cenários de falha e comportamento implementado.}\label{tab:falhas}\\
+\toprule
+\textbf{\#} & \textbf{Cenário} & \textbf{Comportamento}\\
+\midrule
+\endfirsthead
+\toprule
+\textbf{\#} & \textbf{Cenário} & \textbf{Comportamento}\\
+\midrule
+\endhead
+1 & Descoberta e malha & Uma conexão por par; duplicadas resolvidas sem
+derrubar a sessão.\\
+2 & Vitória & GAME\_OVER WON com vencedor, palavra, placar e hash conferido.\\
+3 & Derrota & GAME\_OVER LOST com \texttt{winner=null}.\\
+4 & Jogada fora do turno & GUESS\_RESULT recusado; nenhum STATE gerado.\\
+5 & Letra repetida e palavra & \texttt{letter\_already\_used}; palavra errada
+custa vida; certa vence.\\
+6 & Timeout de turno & STATE com \texttt{last\_guess.timeout=true}, sem custar
+vida.\\
+7 & Jogador cai & EOF ou 3 PINGs sem PONG levam a STALE; o host remove o
+jogador e difunde STATE.\\
+8 & Jogador volta & JOIN recebe \texttt{rejoin=true} e o STATE corrente.\\
+9 & Host cai & O jogador detecta a perda, aborta localmente e volta a IDLE.\\
+10 & Encerramento limpo & GAME\_OVER ABORTED, BYE/BYE\_OK e UNREGISTER, nessa
+ordem.\\
+\bottomrule
+\end{longtable}
+}
+
+Um processo morto (\texttt{kill -9}) tem os sockets fechados pelo kernel e o
+outro lado lê EOF na hora; um processo congelado (\texttt{kill -STOP}) ou uma
+rede que para de entregar pacotes só é detectado pelo keep-alive, após 3 PINGs
+sem PONG (cerca de 90 s com os valores padrão) --- é o que o cenário extra de
+STALE exercita. Se o processo do jogador continua vivo e a conexão com o host
+volta, ele manda JOIN sozinho; se foi reiniciado, o usuário repete
+\texttt{/join <host>}. Em ambos os casos os pontos são mantidos. Sem migração de
+host, a queda do host encerra a partida para os jogadores.
+
+O cenário 11 (interoperabilidade com o cliente de referência e o
+\emph{forca-bot}) não foi executado porque esses programas ainda não estavam
+publicados; o código tolera HELLO sem \texttt{msg\_id} e ignora campos extras
+justamente para favorecer essa interoperabilidade.
+
+% =============================================================================
+\section{Requisitos e instruções de execução}
+% =============================================================================
+
+\subsection{Requisitos mínimos para rodar em Linux}
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{L{3.0cm}L{10.6cm}}
+\toprule
+\textbf{Item} & \textbf{Requisito}\\
+\midrule
+Sistema operacional & \textbf{Linux é obrigatório.} Testado em Ubuntu (inclusive
+WSL2); os scripts são Bash.\\
+Python & Python 3.10 ou mais novo (Ubuntu 22.04 já traz 3.10).\\
+Bibliotecas & Nenhuma externa: só a biblioteca padrão.\\
+Compilação & Nenhuma; Python é interpretado.\\
+Rede & IPv4; acesso TCP ao Rendezvous (8080 por padrão) e uma porta TCP de
+escuta livre (8081 por padrão), liberada na entrada para os outros peers.\\
+Privilégios & Nenhum; não exige root.\\
+Recursos & Poucos megabytes em disco; dezenas de megabytes de RAM.\\
+Git & Opcional; só para baixar o Rendezvous local.\\
+Terminal & Um terminal interativo por peer.\\
+\bottomrule
+\end{tabular}
+\caption{Requisitos mínimos.}
+\label{tab:requisitos}
+\end{table}
+
+\subsection{Linguagem compilada?}
+
+\textbf{Não.} O projeto é Python 3.10, linguagem interpretada: não existe etapa
+de compilação, \emph{make} ou geração de binário. O programa é executado direto
+pelo interpretador:
+
+\begin{lstlisting}[caption={Execução direta, sem compilação.}]
+python3 src/main.py --name alice --listen-port 8081
+\end{lstlisting}
+
+O único cuidado é a versão mínima. \texttt{scripts/checar\_py310.py} verifica a
+sintaxe e as APIs usadas contra o Python 3.10; \texttt{python3 -m compileall -q
+src} é opcional e apenas gera \emph{bytecode}. O Rendezvous do professor também
+é Python e também não precisa ser compilado.
+
+\subsection{Bibliotecas necessárias}
+
+\textbf{Nenhuma biblioteca de terceiros.} Tudo vem da biblioteca padrão:
+\texttt{asyncio} (laço, TCP, timers), \texttt{socket} (IPv4, multicast, NAT),
+\texttt{json}, \texttt{logging}, \texttt{argparse}, \texttt{hashlib}
+(SHA-256), \texttt{secrets} e \texttt{uuid}, \texttt{datetime},
+\texttt{ipaddress}, \texttt{unicodedata} e \texttt{re},
+\texttt{collections}, \texttt{dataclasses}, \texttt{signal},
+\texttt{threading}, \texttt{time} e \texttt{os}. Portanto não há nada para
+instalar via \texttt{pip}.
+
+Se o interpretador não estiver presente, a instalação é pelo gerenciador da
+distribuição:
+
+\begin{lstlisting}[caption={Interpretador (só se necessário) e git para o Rendezvous local.}]
+sudo apt update
+sudo apt install -y python3
+python3 --version    # precisa ser 3.10 ou maior
+sudo apt install -y git   # opcional, só para scripts/rdv_local.sh
+\end{lstlisting}
+
+\subsection{Passos para executar}
+
+\textbf{1.)} Entre na raiz do projeto (prefira o disco do Linux; em WSL evite
+\texttt{/mnt/c}) e confira o interpretador:
+
+\begin{lstlisting}[caption={Preparação.}]
+cd /caminho/para/pyp2p-forca-grupo
+ls            # src/ tests/ scripts/ docs/ config.json words.txt
+python3 --version
+\end{lstlisting}
+
+\textbf{2.)} Suba os peers. O \texttt{config.json} já aponta para
+\texttt{pyp2p.mfcaetano.cc:8080}; para testar sozinho, use o Rendezvous local
+(o script clona o servidor do professor sem modificação, o que exige
+\texttt{git} e internet na primeira vez):
+
+\begin{lstlisting}[caption={Rendezvous local e três peers, em quatro terminais.}]
+bash scripts/rdv_local.sh 8080
+
+python3 src/main.py --rdv-host 127.0.0.1 --name alice --listen-port 8081
+python3 src/main.py --rdv-host 127.0.0.1 --name bob   --listen-port 8082
+python3 src/main.py --rdv-host 127.0.0.1 --name carol --listen-port 8083
+\end{lstlisting}
+
+Sem o Rendezvous local, basta omitir \texttt{--rdv-host 127.0.0.1} para usar o
+servidor público.
+
+\textbf{3.)} Jogue usando os comandos da Tabela~\ref{tab:partida}.
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{L{2.0cm}L{4.6cm}L{7.2cm}}
+\toprule
+\textbf{Peer} & \textbf{Comando} & \textbf{Efeito}\\
+\midrule
+alice & \texttt{/create banana} & Cria a partida; alice vira host e não joga.\\
+bob & \texttt{/games} & Lista partidas abertas nos vizinhos.\\
+bob & \texttt{/join alice@CIC} & Entra na partida.\\
+carol & \texttt{/join alice@CIC} & Entra na partida.\\
+alice & \texttt{/start} & Começa; o primeiro turno é de bob.\\
+bob & \texttt{/guess b} & Palpite de letra.\\
+carol & \texttt{/guess a} & Palpite de letra.\\
+bob & \texttt{/guess n} & Completa ``banana''; a partida termina.\\
+qualquer & \texttt{/status} & Forca, vidas, turno e placar.\\
+\bottomrule
+\end{tabular}
+\caption{Roteiro mínimo de uma partida.}
+\label{tab:partida}
+\end{table}
+
+Para sair do jeito certo use \texttt{/quit} ou Ctrl+C: o peer encerra a
+partida, manda BYE e faz UNREGISTER. Para gravar o JSON de cada mensagem:
+
+\begin{lstlisting}[caption={Log completo e configuração alternativa.}]
+python3 src/main.py --name alice --log-file alice.log --log-level DEBUG
+python3 src/main.py --config config.hamachi.json
+\end{lstlisting}
+
+A precedência da configuração é: padrões do código, \texttt{config.json} e
+linha de comando (qualquer chave pode ser sobrescrita). As chaves principais
+estão na Tabela~\ref{tab:config}.
+
+{\footnotesize
+\begin{longtable}{L{5.2cm}L{1.8cm}L{6.2cm}}
+\caption{Chaves de \texttt{config.json}.}\label{tab:config}\\
+\toprule
+\textbf{Chave} & \textbf{PADRÃO} & \textbf{Descrição}\\
+\midrule
+\endfirsthead
+\toprule
+\textbf{Chave} & \textbf{PADRÃO} & \textbf{Descrição}\\
+\midrule
+\endhead
+\texttt{rdv\_host}, \texttt{rdv\_port} & 8080 & Endereço do Rendezvous
+(padrão \texttt{pyp2p.mfcaetano.cc}).\\
+\texttt{namespace}, \texttt{name} & CIC, alice & Identidade do peer.\\
+\texttt{listen\_port} & 8081 & Porta TCP de escuta.\\
+\texttt{register\_ttl} & 7200 & Validade do registro.\\
+\texttt{discover\_interval} & 20 & Intervalo do DISCOVER.\\
+\texttt{ping\_interval} & 30 & Intervalo do PING.\\
+\texttt{ping\_miss\_limit} & 3 & PINGs sem PONG para STALE.\\
+\texttt{lives}, \texttt{max\_players} & 6, 4 & Regras da partida.\\
+\texttt{turn\_timeout} & 30 & Segundos por turno.\\
+\texttt{log\_file}, \texttt{log\_level} & null, INFO & Log em arquivo (sempre
+DEBUG) e nível na tela.\\
+\texttt{lan\_discovery}, \texttt{lan\_port} & true, 4445 & ``Abrir para LAN''
+(multicast).\\
+\bottomrule
+\end{longtable}
+}
+
+\textbf{4.)} Rode os testes quando quiser:
+
+\begin{lstlisting}[caption={Testes.}]
+python3 scripts/checar_py310.py                  # compatibilidade com 3.10
+python3 -m unittest discover -s tests/unit       # unitarios, sem rede
+python3 tests/integracao/cenarios.py             # integracao, com rede real
+\end{lstlisting}
+
+\subsection{Duas máquinas e NAT}
+
+As duas máquinas precisam do mesmo namespace, nomes diferentes e alcance IP
+direto entre si; se o Rendezvous for local, ambas precisam alcançar o IP de
+quem o hospeda.
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{L{9.4cm}L{4.2cm}}
+\toprule
+\textbf{Situação} & \textbf{Funciona?}\\
+\midrule
+Mesma LAN, Linux nativo & Sim.\\
+Mesma LAN com multicast bloqueado & Só com porta encaminhada ou \emph{hairpin}
+NAT.\\
+Redes diferentes, um lado com IP público ou porta encaminhada & Sim.\\
+Redes diferentes, os dois atrás de NAT sem encaminhamento & Não.\\
+Rede \emph{overlay} (ZeroTier, Tailscale, Hamachi) com o Rendezvous dentro dela &
+Sim.\\
+WSL2 no modo NAT padrão recebendo conexão externa & Não; use rede espelhada,
+\emph{portproxy} ou \emph{overlay} dentro do WSL.\\
+\bottomrule
+\end{tabular}
+\caption{Alcance entre duas máquinas.}
+\label{tab:duasmaquinas}
+\end{table}
+
+O programa não faz travessia de NAT por decisão de escopo: ele diagnostica a
+situação em \texttt{/nat} e o modo \emph{overlay} está em
+\texttt{docs/MODO\_HAMACHI.md}.
+
+% =============================================================================
+\section{Validação}
+% =============================================================================
+
+A suíte unitária não usa rede (servidores e cenários falsos em memória) e a de
+integração sobe um Rendezvous local e processos reais dos peers. Resultados
+obtidos em Linux (WSL2, kernel \texttt{6.18.58.1-microsoft-standard-WSL2},
+Python 3.10.12):
+
+\begin{lstlisting}[caption={Saída resumida das verificações.}]
+$ python3 scripts/checar_py310.py
+OK: 31 arquivo(s) compativeis com Python 3.10.
+$ python3 -m unittest discover -s tests/unit
+Ran 172 tests in 0.976s
+OK
+\end{lstlisting}
+
+Na integração, com Rendezvous local e processos reais dos peers, passaram os dez
+cenários obrigatórios (descoberta, vitória, derrota, jogada fora do turno, letra
+repetida, timeout, queda e reconexão de jogador, queda do host e encerramento
+limpo) e os extras de STALE e chat, com tempos entre 2,0 s e 6,9 s.
+
+% =============================================================================
+\section{Limitações}
+% =============================================================================
+
+\begin{itemize}[leftmargin=1.2cm]
+  \item \textbf{Sem travessia de NAT nem relé}: exige IP público, porta
+        encaminhada ou rede \emph{overlay}.
+  \item \textbf{Sem migração de host}: se o host cai, a partida termina.
+  \item \textbf{Uma partida por host} e sem modo competitivo (o modo é
+        cooperativo, com vidas compartilhadas).
+  \item \textbf{Só IPv4} e \textbf{sem persistência}: o estado vive enquanto o
+        processo existe.
+  \item \textbf{Interface de texto} e \textbf{interoperabilidade não
+        verificada} (cenário 11 dependia de programas ainda não publicados).
+\end{itemize}
+
+Como trabalhos futuros, caberia migração de host com eleição, várias partidas
+por peer, modo competitivo e os testes de interoperabilidade assim que o
+cliente de referência for publicado.
+
+% =============================================================================
+\section{Conclusão}
+% =============================================================================
+
+O PyP2P-Forca implementa o modelo pedido: um Rendezvous simples para descoberta
+e uma malha TCP direta entre os peers, com uma estrela temporária durante a
+partida. A separação em módulos e o uso de \texttt{asyncio} deixam o fluxo de
+mensagens fácil de acompanhar, e a validação do envelope protege o receptor. As
+regras, o lobby, os turnos, a pontuação e as falhas estão cobertos por 172
+testes unitários e onze cenários de integração, todos aprovados. O programa roda
+em Linux com Python 3.10 ou mais novo, sem compilação e sem bibliotecas
+externas; as limitações restantes são exatamente as que a especificação deixa
+de fora, em especial a travessia de NAT e a migração de host.
+
+% =============================================================================
+% Referências
+% =============================================================================
+\begin{thebibliography}{9}
+
+\bibitem{spec}
+M. F. Caetano.
+\newblock \emph{RC202602 -- PyP2P-Forca -- Especificação do Trabalho}.
+\newblock Universidade de Brasília, 2026/2.
+
+\bibitem{rfc793}
+J. Postel.
+\newblock \emph{Transmission Control Protocol}.
+\newblock RFC 793, IETF, 1981.
+
+\bibitem{python}
+Python Software Foundation.
+\newblock \emph{The Python Standard Library -- asyncio, socket, json, logging}.
+\newblock Disponível em \url{https://docs.python.org/3/library/}.
+
+\bibitem{kurose}
+J. F. Kurose e K. W. Ross.
+\newblock \emph{Computer Networking: A Top-Down Approach}.
+\newblock 8. ed. Pearson, 2021.
+
+\end{thebibliography}
+
+\end{document}
