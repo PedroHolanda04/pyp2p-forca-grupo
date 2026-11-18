@@ -1,50 +1,13 @@
 # =============================================================================
 # PyP2P-Forca - Jogo da Forca P2P
 # Redes de Computadores - UnB - 2026/2 - Prof. Marcos F. Caetano
-# >>> EQUIPE (preenchido por scripts/preencher_equipe.py a partir de equipe.json)
 # Grupo: 6
 # Integrantes:
 #   Artur Kohara Guerra - matrícula 231025181
 #   Bernardo Gomes Rodrigues - matrícula 231034190
 #   Pedro do Nascimento Holanda - matrícula 232005998
-# <<< EQUIPE
 # =============================================================================
-"""
-peer_connection.py: as conexões TCP entre peers.
 
-O que faz:
-    - PeerServer escuta na listen_port (lado servidor do peer) e também abre
-      conexões para os outros (lado cliente). Todo peer é cliente e servidor
-      ao mesmo tempo, que é a definição de P2P.
-    - Faz o handshake HELLO/HELLO_OK: quem abre a conexão manda HELLO, quem
-      aceita responde HELLO_OK. Antes disso nenhuma outra mensagem vale.
-    - Mantém UMA conexão atual por vizinho e resolve conexões duplicadas.
-    - PeerConnection é uma conexão já aberta: lê linhas JSON, entrega cada
-      mensagem para o message_router.py e escreve as mensagens em ordem.
-
-Onde entra no fluxo:
-    O p2p_client.py manda discar (dial) os peers que a PeerTable aponta; as
-    mensagens que chegam vão para MessageRouter.handle(); quem quer mandar
-    mensagem chama PeerServer.send_to(peer_id, msg).
-
-Conceitos de Redes:
-    - socket TCP servidor (bind/listen/accept) e cliente (connect);
-    - enquadramento por "\\n" sobre o fluxo de bytes do TCP;
-    - a mesma conexão TCP carrega as duas camadas lógicas: a malha de
-      descoberta e, depois do JOIN, a estrela da partida. Não se abre uma
-      segunda conexão para o jogo (spec: Duas camadas de conexão);
-    - desempate determinístico: os dois lados aplicam a mesma regra e chegam
-      à mesma decisão sem conversar.
-
-Analogia Minecraft/Hamachi:
-    "Connection refused" e "Connection timed out", os erros clássicos de
-    entrar em servidor de Minecraft, aparecem aqui quando a discagem falha.
-    Refused é RST: a máquina existe, mas não tem ninguém na porta. Timed out é
-    SYN sem resposta: em geral NAT ou firewall descartando, que era o caso de
-    quem não abria a porta no roteador. A classificação fica no nat.py.
-
-Categoria predominante: [REQUISITO] (spec: HELLO / HELLO_OK; Transporte e Codificação)
-"""
 from __future__ import annotations
 
 import asyncio
@@ -59,10 +22,10 @@ from protocol import (
 
 log = logging.getLogger("PeerServer")
 
-HANDSHAKE_TIMEOUT = 5.0   # [ROBUSTEZ] espera máxima por HELLO/HELLO_OK
-DRAIN_TIMEOUT = 5.0       # [ROBUSTEZ] espera máxima para o SO aceitar os bytes que escrevemos
-PROBE_TIMEOUT = 2.0       # [ROBUSTEZ] prova da conexão antiga no desempate
-BYE_TIMEOUT = 2.0         # [REQUISITO] (spec: BYE/BYE_OK) espera até 2 s pelo BYE_OK
+HANDSHAKE_TIMEOUT = 5.0
+DRAIN_TIMEOUT = 5.0
+PROBE_TIMEOUT = 2.0
+BYE_TIMEOUT = 2.0
 
 
 class PeerConnection:
@@ -86,12 +49,10 @@ class PeerConnection:
         self.unanswered_pings = 0
         self.next_ping_at = 0.0
         self.ping_sent_at: dict[str, float] = {}
-        self.rtt_samples: deque[float] = deque(maxlen=10)   # média móvel dos últimos 10 (spec)
+        self.rtt_samples: deque[float] = deque(maxlen=10)   # média móvel dos últimos 10
         self.probes: dict[str, asyncio.Future] = {}
 
-        # [BÔNUS] chat: desliga se o outro lado anunciou "chat" mas respondeu unknown_type
         self.chat_disabled = False
-        # msg_id -> type das últimas mensagens que mandamos, para entender um ERROR que volte
         self.recent_sent: OrderedDict[str, str] = OrderedDict()
 
         self._reader = reader
@@ -102,8 +63,6 @@ class PeerConnection:
         self._fechando = False
         self._fim = asyncio.Event()
         self._tarefas: list[asyncio.Task] = []
-
-    # ----- informações -------------------------------------------------------
 
     def has_feature(self, nome: str) -> bool:
         return nome in self.features
@@ -119,19 +78,12 @@ class PeerConnection:
             return f"{self.remote_addr[0]}:{self.remote_addr[1]}"
         return "?"
 
-    # ----- ciclo de vida -----------------------------------------------------
-
     def start(self) -> None:
         """Liga as duas tarefas da conexão: uma só lê, a outra só escreve."""
         self._tarefas = [asyncio.ensure_future(self._ler()), asyncio.ensure_future(self._escrever())]
 
     def send(self, msg: dict) -> bool:
-        """Coloca a mensagem na fila de saída. Devolve False se a conexão já estiver fechando.
-
-        [ROBUSTEZ] uma fila e uma tarefa só para escrever garantem a ordem: o que
-        foi enviado primeiro sai primeiro. É isso que faz o GAME_OVER chegar antes
-        do BYE no /quit (spec: Cenário 10).
-        """
+        """Coloca a mensagem na fila de saída. Devolve False se a conexão já estiver fechando."""
         if self.closed or self._fechando:
             return False
         try:
@@ -144,17 +96,11 @@ class PeerConnection:
             self.recent_sent[msg_id] = str(msg.get("type"))
             while len(self.recent_sent) > 200:
                 self.recent_sent.popitem(last=False)
-        # [REQUISITO] (spec: Observabilidade e Logs) JSON bruto de tudo que sai, em DEBUG
         log.debug("→ %s %s", self.peer_id, dados.decode("utf-8").rstrip())
         self._fila.put_nowait(dados)
         return True
 
     def close(self, reason: str, *, flush: bool = True) -> None:
-        """Fecha a conexão.
-
-        flush=True: espera sair o que já está na fila (ex.: BYE_OK) e fecha com FIN.
-        flush=False: derruba na hora (usado quando o outro lado já não responde).
-        """
         if self.closed or self._fechando:
             return
         self._fechando = True
@@ -195,8 +141,6 @@ class PeerConnection:
         if self._on_closed is not None:
             self._on_closed(self)
 
-    # ----- tarefas de leitura e escrita --------------------------------------
-
     async def _escrever(self) -> None:
         motivo = self.close_reason or "fechada"
         try:
@@ -210,7 +154,6 @@ class PeerConnection:
         except asyncio.CancelledError:
             return
         except (OSError, asyncio.TimeoutError) as exc:
-            # [REQUISITO] (spec: Transporte e Codificação) erro de escrita fecha a conexão
             motivo = f"erro de escrita: {exc!r}"
         self._finalizar(motivo)
 
@@ -225,14 +168,12 @@ class PeerConnection:
                     # kernel fecha os sockets de um processo que morre.
                     break
                 except asyncio.LimitOverrunError:
-                    # [REQUISITO] (spec: Transporte e Codificação) linha acima de 32 KiB
                     self._erro_e_fecha(ERR_BAD_REQUEST, f"linha passou do limite de {MAX_LINE} bytes")
                     return
                 try:
                     msg = decode_line(linha)
                 except ProtocolError as exc:
                     log.debug("← %s %r", self.peer_id, linha[:200])
-                    # [REQUISITO] (spec: Transporte e Codificação) não é JSON: ERROR e fecha
                     self._erro_e_fecha(exc.code, exc.message)
                     return
                 log.debug("← %s %s", self.peer_id, linha.decode("utf-8", errors="replace").rstrip())
@@ -245,7 +186,6 @@ class PeerConnection:
         except asyncio.CancelledError:
             return
         except OSError as exc:
-            # [REQUISITO] (spec: Transporte e Codificação) erro de leitura fecha a conexão
             motivo = f"erro de leitura: {exc!r}"
         if self._fechando:
             # já estávamos fechando (ex.: mandamos BYE_OK): deixa a escrita terminar
@@ -310,8 +250,6 @@ class PeerServer:
             return False
         return conn.send(msg)
 
-    # ----- lado servidor -----------------------------------------------------
-
     async def start(self) -> None:
         """bind + listen na listen_port. Com porta 0, o SO escolhe uma livre."""
         self._servidor = await asyncio.start_server(
@@ -333,11 +271,7 @@ class PeerServer:
             pass
 
     async def _aceitar(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-        """Conexão chegando: espera o HELLO, responde HELLO_OK e registra.
-
-        [REQUISITO] (spec: HELLO / HELLO_OK) quem aceita responde HELLO_OK;
-        até lá nenhuma outra mensagem é aceita.
-        """
+        """Conexão chegando: espera o HELLO, responde HELLO_OK e registra."""
         endereco = writer.get_extra_info("peername")
         try:
             linha = await asyncio.wait_for(reader.readuntil(b"\n"), HANDSHAKE_TIMEOUT)
@@ -352,22 +286,18 @@ class PeerServer:
         try:
             msg = decode_line(linha)
         except ProtocolError as exc:
-            # Ex.: um cliente do Minecraft que viu o nosso anúncio na LAN e tentou entrar
             log.info("Conexão de %s mandou algo que não é JSON; ERROR bad_json e fecha", endereco)
             await self._erro_cru(writer, None, ERR_BAD_JSON, exc.message)
             return
         log.debug("← %s %s", endereco, linha.decode("utf-8", errors="replace").rstrip())
 
         if ttl_invalido(msg):
-            # [REQUISITO] (spec: Envelope comum) ttl diferente de 1: descartada, sem resposta.
-            # Sem um HELLO válido não há conexão, então fechamos.
             log.info("Conexão de %s mandou ttl=%r; mensagem descartada e conexão fechada", endereco, msg.get("ttl"))
             writer.close()
             return
         if msg.get("type") != "HELLO":
             await self._erro_cru(writer, msg, ERR_INVALID_STATE, "a primeira mensagem precisa ser HELLO")
             return
-        # [REQUISITO] (spec: Envelope comum) envelope e campos do HELLO; [DECISÃO 1] msg_id pode faltar
         problema = check_envelope(msg) or check_fields(msg)
         peer_id = msg.get("peer_id")
         if problema or not is_peer_id(peer_id):
@@ -381,7 +311,6 @@ class PeerServer:
         if versao is not None and versao != PROTOCOL_VERSION:
             log.warning("%s usa a versão %s do protocolo (a nossa é %s)", peer_id, versao, PROTOCOL_VERSION)
 
-        # [DECISÃO 1] se o HELLO veio sem msg_id, o HELLO_OK leva um novo
         resposta = hello("HELLO_OK", self.my_id, msg_id=msg.get("msg_id") if isinstance(msg.get("msg_id"), str) else None)
         try:
             writer.write(encode_line(resposta))
@@ -402,12 +331,7 @@ class PeerServer:
 
     async def _erro_cru(self, writer: asyncio.StreamWriter, msg: dict | None, codigo: str, texto: str,
                         dst: str | None = None) -> None:
-        """ERROR antes do handshake (ainda não existe PeerConnection) e fecha.
-
-        [REQUISITO] (spec: Envelope comum) o ERROR leva src e, quando dá para saber
-        quem é o outro lado (peer_id do HELLO ou o peer que discamos), também dst.
-        [REQUISITO] (spec: Observabilidade e Logs) o JSON bruto vai para o log DEBUG.
-        """
+        """ERROR antes do handshake (ainda não existe PeerConnection) e fecha."""
         extra = {}
         if isinstance(msg, dict) and isinstance(msg.get("msg_id"), str):
             extra["ref_msg_id"] = msg["msg_id"]   # só quando dá para identificar (spec: ERROR)
@@ -424,15 +348,8 @@ class PeerServer:
         finally:
             writer.close()   # fecha mesmo se a tarefa for cancelada no meio (ex.: /quit)
 
-    # ----- lado cliente ------------------------------------------------------
-
     async def dial(self, peer_id: str, candidatos: list[tuple[str, int, str]]):
-        """Tenta conectar no peer, testando os endereços na ordem.
-
-        candidatos: lista de (ip, porta, via). via diz de onde veio o endereço
-        (lan, loopback ou rdv) e aparece no /conn.
-        Devolve (conexão, None) ou (None, último erro).
-        """
+        """Tenta conectar no peer, testando os endereços na ordem."""
         if peer_id in self._discando:
             return None, "discagem já em andamento"
         self._discando.add(peer_id)
@@ -460,8 +377,6 @@ class PeerServer:
                     resposta = decode_line(linha)
                     log.debug("← %s %s", peer_id, linha.decode("utf-8", errors="replace").rstrip())
                 except ProtocolError as exc:
-                    # [REQUISITO] (spec: Transporte e Codificação) linha que não é JSON:
-                    # ERROR bad_json e a conexão é fechada (vale para os dois lados)
                     await self._erro_cru(writer, None, ERR_BAD_JSON, exc.message, dst=peer_id)
                     ultimo_erro = f"handshake falhou: {exc!r}"
                     continue
@@ -474,7 +389,6 @@ class PeerServer:
                     raise
 
                 if ttl_invalido(resposta):
-                    # [REQUISITO] (spec: Envelope comum) ttl diferente de 1: descartada, sem resposta
                     writer.close()
                     ttl_recebido = resposta.get("ttl")
                     ultimo_erro = f"resposta ao HELLO com ttl={ttl_recebido!r} (descartada)"
@@ -484,7 +398,6 @@ class PeerServer:
                                          "a resposta ao HELLO precisa ser HELLO_OK", dst=peer_id)
                     ultimo_erro = "resposta ao HELLO não foi um HELLO_OK"
                     continue
-                # [REQUISITO] (spec: Envelope comum) campo faltando ou com tipo errado: ERROR bad_request
                 problema = check_envelope(resposta) or check_fields(resposta)
                 if problema:
                     await self._erro_cru(writer, resposta, ERR_BAD_REQUEST, problema, dst=peer_id)
@@ -492,8 +405,6 @@ class PeerServer:
                     continue
                 remoto = resposta.get("peer_id")
                 if remoto != peer_id:
-                    # [ROBUSTEZ] endereço errado: ex.: tentamos 127.0.0.1:porta e quem
-                    # responde é outro peer desta máquina que usa a mesma porta.
                     log.warning("%s:%d respondeu como %s, mas queríamos %s; tentando o próximo endereço",
                                 ip, porta, remoto, peer_id)
                     writer.close()
@@ -518,19 +429,8 @@ class PeerServer:
         if self.on_message is not None:
             self.on_message(conn, msg)
 
-    # ----- tabela de conexões e desempate ------------------------------------
-
     def register(self, conn) -> None:
-        """Coloca a conexão nova na tabela, resolvendo duplicadas.
-
-        [REQUISITO] (spec: HELLO / HELLO_OK, "Conexões duplicadas") como todos
-        tentam conectar em todos, é comum dois peers abrirem conexões ao mesmo
-        tempo um para o outro. Fica a conexão aberta pelo peer de MENOR peer_id
-        (ordem lexicográfica); a outra é fechada com BYE reason "duplicate".
-        Os dois lados aplicam a mesma regra e chegam ao mesmo resultado sem
-        precisar combinar nada. É a mesma ideia (ordem total pelos ids) que a
-        spec sugere para eleger o novo host no bônus de migração.
-        """
+        """Coloca a conexão nova na tabela, resolvendo duplicadas."""
         pid = conn.peer_id
         antiga = self.get(pid)
         if antiga is None:
@@ -538,8 +438,6 @@ class PeerServer:
             return
 
         if conn.opened_by == antiga.opened_by:
-            # [DECISÃO 2] o mesmo lado abriu outra conexão: para ele a antiga
-            # morreu (senão não teria aberto outra). Ficamos com a nova.
             log.info("Nova conexão com %s aberta pelo mesmo lado; substituindo a antiga", pid)
             self._tornar_atual(conn, saindo=antiga)
             antiga.close("substituída por conexão nova do mesmo lado", flush=False)
@@ -552,10 +450,6 @@ class PeerServer:
             self._agendar(self.bye_and_close(antiga, "duplicate"))
         else:
             log.info("Duplicate connection with %s — keeping %s (lower peer_id)", pid, antiga.direction)
-            # [ROBUSTEZ] a regra manda ficar com a antiga. Se ela estiver meio
-            # aberta (o outro lado já a perdeu numa queda de rede), derrubar a nova
-            # deixaria os dois sem conexão até o STALE (90 s). Então provamos a
-            # antiga com um PING antes de decidir.
             self._extras.add(conn)
             self._agendar(self._provar_antiga(antiga, conn))
 
@@ -580,7 +474,6 @@ class PeerServer:
             antiga.close("sem PONG na prova do desempate", flush=False)
 
     async def bye_and_close(self, conn, motivo: str) -> None:
-        """[REQUISITO] (spec: BYE / BYE_OK) manda BYE, espera BYE_OK por até 2 s e fecha."""
         if conn.closed:
             return
         msg = build("BYE", src=self.my_id, dst=conn.peer_id, reason=motivo)
@@ -609,8 +502,6 @@ class PeerServer:
             return
         del self.current[conn.peer_id]
         log.info("Conexão com %s encerrada: %s", conn.peer_id, conn.close_reason)
-        # [ROBUSTEZ] o jogo e a PeerTable só ficam sabendo quando cai a ÚLTIMA
-        # conexão com o peer; fechar uma duplicada não tira ninguém da partida.
         if self.on_peer_down is not None:
             self.on_peer_down(conn.peer_id, conn, conn.close_reason or "fechada")
 

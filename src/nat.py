@@ -1,64 +1,13 @@
 # =============================================================================
 # PyP2P-Forca - Jogo da Forca P2P
 # Redes de Computadores - UnB - 2026/2 - Prof. Marcos F. Caetano
-# >>> EQUIPE (preenchido por scripts/preencher_equipe.py a partir de equipe.json)
 # Grupo: 6
 # Integrantes:
 #   Artur Kohara Guerra - matrícula 231025181
 #   Bernardo Gomes Rodrigues - matrícula 231034190
 #   Pedro do Nascimento Holanda - matrícula 232005998
-# <<< EQUIPE
 # =============================================================================
-"""
-nat.py: diagnóstico de NAT ("o problema que o Hamachi resolvia").
 
-O que faz:
-    1. Descobre o IP local que este computador usa para sair para a internet.
-    2. Compara com o IP que o Rendezvous observou (o IP público, que volta na
-       resposta do REGISTER) e conclui se o peer está atrás de NAT, com IP
-       público direto, dentro de uma rede overlay (Hamachi, Radmin, Tailscale)
-       ou usando um Rendezvous local.
-    3. Explica por que uma discagem falhou: "refused" ou "timeout".
-    4. Avisa quando o Linux é o do WSL (Windows). No WSL2 existe um NAT a
-       mais entre o Linux e a rede de casa.
-
-Onde entra no fluxo:
-    O p2p_client.py chama classify() depois do REGISTER e escreve o resultado
-    no log (a spec pede: "Peers atrás de NAT [...] deve ser registrado nos
-    logs"). classify_dial_error() é usado quando uma conexão com outro peer
-    falha. O comando /nat mostra tudo junto.
-
-Conceitos de Redes:
-    - NAT: o roteador de casa troca o IP privado (192.168.x.x) pelo IP público
-      dele ao sair e anota numa tabela para quem devolver a resposta. Conexão
-      que você abre funciona; conexão que chega de fora sem ninguém ter pedido
-      não tem para onde ir e é descartada, a não ser que exista port forwarding.
-    - CGNAT (100.64.0.0/10, RFC 6598): a operadora põe um segundo NAT na frente
-      do seu. Aí nem o port forwarding no seu roteador resolve.
-    - IP privado (RFC 1918): 10/8, 172.16/12, 192.168/16.
-    - "refused" é um RST: a máquina existe, mas ninguém escuta na porta.
-      "timeout" é um SYN sem resposta: em geral NAT ou firewall descartando.
-    - NAT em camadas: no WSL2 o Linux é uma máquina virtual atrás de um NAT do
-      Windows, que por sua vez está atrás do roteador. É o mesmo desenho do
-      CGNAT: um NAT na frente do outro.
-
-Analogia Minecraft/Hamachi:
-    Era exatamente o problema de abrir servidor de Minecraft em casa: o amigo
-    via "Connection timed out" porque o roteador descartava a conexão, e a
-    saída era abrir a porta 25565 no 192.168.0.1 ou usar o Hamachi.
-    O Hamachi dava a cada um um IP virtual na faixa 25.0.0.0/8 (até novembro de
-    2012 era a 5.0.0.0/8) e montava túneis
-    diretos entre os membros (com ajuda do servidor dele para atravessar o NAT,
-    parecido com UDP hole punching); quando não dava, passava pelo relay (a
-    bolinha azul). O Radmin VPN usa a faixa 26.0.0.0/8. O Tailscale usa
-    100.64.0.0/10, a mesma faixa reservada para CGNAT.
-    O Hamachi e o Radmin "ocupam" blocos que pertencem a outras organizações
-    (o 25/8 é do Ministério da Defesa britânico) para não colidir com o
-    192.168.x.x da casa de ninguém.
-
-Categoria: [FLAVOUR] (o arquivo inteiro). O registro do NAT no log atende à nota
-do REGISTER na spec; o resto é extra.
-"""
 from __future__ import annotations
 
 import asyncio
@@ -86,8 +35,7 @@ class NatVerdict:
 
 def local_ip_towards(host: str, port: int) -> str | None:
     """IP local usado para sair em direção a host:port.
-
-    Truque: um socket UDP com connect() não manda pacote nenhum (UDP não tem
+    Um socket UDP com connect() não manda pacote nenhum (UDP não tem
     handshake), mas faz o sistema escolher a rota e o IP de saída. Depois é só
     perguntar o endereço local do socket.
     """
@@ -153,11 +101,7 @@ def classify(local_ip: str | None, public_ip: str | None, listen_port: int) -> N
 
 
 def classify_dial_error(erro: object) -> tuple[str, str]:
-    """Traduz a falha de uma discagem em (tipo, explicação).
-
-    Os dois primeiros são os erros clássicos de quem tentava entrar no servidor
-    de Minecraft de um amigo.
-    """
+    """Traduz a falha de uma discagem em (tipo, explicação).    """
     if isinstance(erro, ConnectionRefusedError):
         return "refused", ("RST: a máquina respondeu, mas ninguém escuta nessa porta "
                            "(o 'Connection refused' do Minecraft)")
@@ -173,11 +117,6 @@ def classify_dial_error(erro: object) -> tuple[str, str]:
         return "handshake", erro
     return "erro", repr(erro)
 
-
-# -----------------------------------------------------------------------------
-# WSL: o Linux que roda dentro do Windows
-# -----------------------------------------------------------------------------
-
 NOTA_WSL = {
     "WSL2": ("WSL2: este Linux roda numa máquina virtual do Windows. No modo de rede padrão (NAT) existe "
              "um NAT a mais entre ele e a rede de casa, e o IP local (em geral 172.x) é o da rede virtual "
@@ -190,14 +129,7 @@ NOTA_WSL = {
 
 
 def wsl_version(osrelease: str | None = None) -> str | None:
-    """Diz se este Linux é o do WSL: "WSL2", "WSL1" ou None.
-
-    [FLAVOUR] O kernel se identifica no osrelease. O do WSL2 é um kernel Linux
-    de verdade, compilado pela Microsoft: "5.15.167.4-microsoft-standard-WSL2"
-    (os mais antigos terminam em "-microsoft-standard"). No WSL1 não existe
-    kernel Linux, e o texto é do tipo "4.4.0-19041-Microsoft".
-    O parâmetro só existe para o teste.
-    """
+    """Diz se este Linux é o do WSL: "WSL2", "WSL1" ou None."""
     if osrelease is None:
         try:
             with open("/proc/sys/kernel/osrelease", encoding="utf-8") as fh:

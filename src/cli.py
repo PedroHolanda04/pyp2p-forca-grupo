@@ -1,37 +1,13 @@
 # =============================================================================
 # PyP2P-Forca - Jogo da Forca P2P
 # Redes de Computadores - UnB - 2026/2 - Prof. Marcos F. Caetano
-# >>> EQUIPE (preenchido por scripts/preencher_equipe.py a partir de equipe.json)
 # Grupo: 6
 # Integrantes:
 #   Artur Kohara Guerra - matrícula 231025181
 #   Bernardo Gomes Rodrigues - matrícula 231034190
 #   Pedro do Nascimento Holanda - matrícula 232005998
-# <<< EQUIPE
 # =============================================================================
-"""
-cli.py: os comandos que o usuário digita.
 
-O que faz:
-    Lê linhas do teclado, separa comando e argumentos e chama o módulo certo.
-    A saída sai pelo logger "CLI" (aparece sempre na tela e vai para o arquivo
-    de log, com hora e nível).
-
-Onde entra no fluxo:
-    O p2p_client.py liga a CLI no início. Cada comando chama o p2p_client.py
-    (rede e tabela), o game_host.py (partida que eu hospedo) ou o
-    game_player.py (partida em que eu jogo).
-
-Detalhe técnico:
-    O teclado é lido numa thread separada com os.read(0, ...), e cada linha é
-    entregue ao laço do asyncio com call_soon_threadsafe. Ler o teclado
-    bloqueia; se fosse dentro do laço, o programa inteiro parava esperando
-    alguém digitar (sem PING, sem STATE, sem nada). A thread é "daemon" e não
-    segura lock do sys.stdin, então o processo pode sair a qualquer hora.
-
-Categoria predominante: [REQUISITO] (spec: Interface de Usuário (CLI)).
-/nat e /lan são [FLAVOUR]; /say é [BÔNUS].
-"""
 from __future__ import annotations
 
 import asyncio
@@ -41,7 +17,7 @@ import threading
 
 log = logging.getLogger("CLI")
 
-# Comandos agrupados por categoria (é o que o /help mostra)
+# Comandos agrupados por categoria
 AJUDA = [
     ("Requisitos da spec", [
         ("/peers [* | #namespace]", "descobrir e listar peers (padrão: o seu namespace)"),
@@ -73,7 +49,7 @@ AJUDA = [
 
 
 def parse_command(linha: str) -> tuple[str, list[str]]:
-    """Separa "/join alice@CIC" em ("/join", ["alice@CIC"]). Comando em minúsculas."""
+    """Separa "/join alice@CIC" em ("/join", ["alice@CIC"])."""
     partes = linha.strip().split()
     if not partes:
         return "", []
@@ -116,7 +92,7 @@ class CLI:
         try:
             loop.call_soon_threadsafe(self._fila.put_nowait, linha)
         except RuntimeError:
-            self._parar = True   # o laço já fechou: o programa está saindo
+            self._parar = True
 
     async def run(self) -> None:
         log.info("Digite /help para ver os comandos")
@@ -132,8 +108,6 @@ class CLI:
                 await self.execute(linha)
             except Exception:   # um comando com bug não pode derrubar o peer
                 log.exception("Erro executando %s", linha)
-
-    # ----- execução ----------------------------------------------------------
 
     async def execute(self, linha: str) -> None:
         app = self.app

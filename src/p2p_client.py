@@ -1,48 +1,13 @@
 # =============================================================================
 # PyP2P-Forca - Jogo da Forca P2P
 # Redes de Computadores - UnB - 2026/2 - Prof. Marcos F. Caetano
-# >>> EQUIPE (preenchido por scripts/preencher_equipe.py a partir de equipe.json)
 # Grupo: 6
 # Integrantes:
 #   Artur Kohara Guerra - matrícula 231025181
 #   Bernardo Gomes Rodrigues - matrícula 231034190
 #   Pedro do Nascimento Holanda - matrícula 232005998
-# <<< EQUIPE
 # =============================================================================
-"""
-p2p_client.py: o orquestrador. Liga as peças e roda as tarefas periódicas.
 
-O que faz:
-    - cria os módulos (PeerServer, MessageRouter, PeerTable, KeepAlive,
-      GameHost, GamePlayer, CLI) e liga uns aos outros;
-    - ao iniciar: escuta na listen_port, faz REGISTER, diagnostica o NAT e liga
-      o "Abrir para LAN";
-    - tarefas periódicas (todas no mesmo laço de eventos do asyncio):
-        * DISCOVER a cada discover_interval -> reconcilia a PeerTable;
-        * REGISTER de novo a cada metade do TTL (refresh);
-        * um "tique" por segundo -> PINGs e discagens com backoff;
-    - recebe os eventos de conexão (subiu, caiu, BYE) e repassa ao jogo;
-    - no /quit encerra na ordem da spec: GAME_OVER ou LEAVE, BYE/BYE_OK para
-      todos e UNREGISTER.
-
-Onde entra no fluxo:
-    main.py cria o P2PForcaApp e chama run(). Todo o resto é chamado daqui ou
-    a partir de eventos de rede.
-
-Conceitos de Redes:
-    - descoberta contínua e reconciliação: a rede muda o tempo todo (churn);
-    - registro com prazo (TTL) e refresh antes de expirar;
-    - "malha de descoberta": cada peer tenta conectar em TODOS os peers do
-      namespace. Efeito interessante: entre um peer com IP público e um atrás
-      de NAT, a discagem do público falha, mas a do outro funciona, e como a
-      conexão TCP é de mão dupla, os dois conversam. A RFC 5128 chama isso de
-      "connection reversal". Aqui acontece sem ninguém pedir, porque todo
-      mundo disca todo mundo. Entre dois peers atrás de NAT, não tem jeito sem
-      relay ou hole punching, que a spec deixa de fora.
-
-Categoria predominante: [REQUISITO] (spec: Arquitetura de Módulos, linha do p2p_client.py;
-Gerenciamento de Conexões; Cenário 10)
-"""
 from __future__ import annotations
 
 import asyncio
@@ -114,7 +79,7 @@ class P2PForcaApp:
         self.public_ip: str | None = None
         self.local_ip: str | None = None
         self.nat_verdict = None
-        self.wsl = nat.wsl_version()   # [FLAVOUR] "WSL2", "WSL1" ou None (lê um arquivo do /proc)
+        self.wsl = nat.wsl_version()
         self.registered_ttl: int | None = None
         self._parar: asyncio.Event | None = None
         self._encerrando = False
@@ -123,15 +88,13 @@ class P2PForcaApp:
         self._saiu_de_vez: set[str] = set()   # peers que mandaram BYE shutdown
         self._duplicados_avisados: set[str] = set()
 
-    # ----- ciclo de vida -----------------------------------------------------
-
     async def run(self) -> int:
         """Liga o peer e roda até o /quit (ou Ctrl+C)."""
         self._parar = asyncio.Event()
         loop = asyncio.get_running_loop()
         self._instalar_sinais(loop)
         try:
-            await self.server.start()   # [REQUISITO] escuta ANTES de se registrar
+            await self.server.start()
         except OSError as exc:
             log.error("Não consegui escutar na porta %s: %s", self.cfg["listen_port"], exc)
             return 1
@@ -198,10 +161,8 @@ class P2PForcaApp:
         except asyncio.TimeoutError:
             return self._parar.is_set()
 
-    # ----- Rendezvous --------------------------------------------------------
-
     async def _registrar(self) -> bool:
-        """REGISTER (também serve de refresh). [REQUISITO] (spec: REGISTER)."""
+        """REGISTER (também serve de refresh)."""
         try:
             resposta = await self.rdv.register(self.cfg["namespace"], self.cfg["name"], self.server.port,
                                                self.cfg["register_ttl"])
@@ -215,9 +176,6 @@ class P2PForcaApp:
         return True
 
     async def _diagnosticar_nat(self) -> None:
-        """[FLAVOUR] + [REQUISITO] (spec: REGISTER, "Importante") registrar a situação de NAT no log."""
-        # local_ip_towards pode precisar de DNS (bloqueante): roda numa thread do
-        # executor do asyncio para não travar o laço de eventos
         self.local_ip = await asyncio.get_running_loop().run_in_executor(
             None, nat.local_ip_towards, self.cfg["rdv_host"], self.cfg["rdv_port"])
         self.nat_verdict = nat.classify(self.local_ip, self.public_ip, self.server.port)
@@ -231,7 +189,6 @@ class P2PForcaApp:
             nat_log.info("%s", nota_wsl)
 
     async def _loop_discover(self) -> None:
-        """[REQUISITO] (spec: Gerenciamento de Conexões) DISCOVER periódico."""
         while not self._parar.is_set():
             await self.discover_once()
             if await self._dormir(self.cfg["discover_interval"]):
@@ -246,8 +203,6 @@ class P2PForcaApp:
             peers = await self.rdv.discover(self.cfg["namespace"])
         except RdvError as exc:
             if exc.message == "peer_not_registered":
-                # [ROBUSTEZ] nosso registro sumiu (TTL expirou, ou alguém do mesmo IP
-                # mandou UNREGISTER sem name): registra de novo na hora
                 rdv_log.warning("DISCOVER: peer_not_registered; registrando de novo")
                 await self._registrar()
             else:
@@ -264,8 +219,6 @@ class P2PForcaApp:
                 rdv_log.warning("%s aparece em mais de um registro no Rendezvous (IP mudou ou nome repetido); "
                                 "usando o mais recente", pid)
         if resultado.self_record is None:
-            # [ROBUSTEZ] o DISCOVER só dá peer_not_registered se NINGUÉM do nosso IP estiver
-            # registrado. Atrás de NAT, outro peer do mesmo IP pode "esconder" isso.
             rdv_log.warning("Meu registro não está no DISCOVER (expirou ou foi apagado); registrando de novo")
             await self._registrar()
         elif resultado.self_record["port"] != self.server.port:
@@ -276,17 +229,13 @@ class P2PForcaApp:
         for pid in resultado.absent:
             conn = self.server.get(pid)
             if conn is not None and conn.established_at >= inicio:
-                # [DECISÃO 9] conectou depois que o DISCOVER saiu; o próximo DISCOVER decide
                 continue
-            # [REQUISITO] (spec: Gerenciamento de Conexões) ausente do Rendezvous: GONE, e
-            # a conexão, se houver, é fechada com BYE
             self.table.mark_gone(pid, "ausente do Rendezvous")
             if conn is not None:
                 log.info("%s sumiu do Rendezvous; fechando a conexão com BYE", pid)
                 self._iniciar(self.server.bye_and_close(conn, "gone: ausente do Rendezvous"))
 
     async def _loop_refresh(self) -> None:
-        """[REQUISITO] (spec: REGISTER) renova o registro antes do TTL expirar (na metade)."""
         while not self._parar.is_set():
             espera = max((self.registered_ttl or self.cfg["register_ttl"]) / 2, 1)
             if await self._dormir(espera):
@@ -309,12 +258,11 @@ class P2PForcaApp:
                 return
 
     async def _discar(self, rec) -> None:
-        """[REQUISITO] (spec: Malha de descoberta) conecta em cada peer descoberto."""
         conn, erro = await self.server.dial(rec.peer_id, self._candidatos(rec))
         if conn is not None:
             return
         if erro == "discagem já em andamento":
-            self.table.retry_soon(rec.peer_id)   # [ROBUSTEZ] senão ficaria preso em CONNECTING
+            self.table.retry_soon(rec.peer_id)
             return
         tipo, explicacao = nat.classify_dial_error(erro)
         self.table.mark_dial_failed(rec.peer_id, tipo)
@@ -322,17 +270,12 @@ class P2PForcaApp:
         log.log(nivel, "Dial %s em %s:%s falhou: %s (%s)", rec.peer_id, rec.ip, rec.port, tipo, explicacao)
 
     def _candidatos(self, rec) -> list[tuple[str, int, str]]:
-        """Endereços para tentar, em ordem. [DECISÃO 11]"""
+        """Endereços para tentar, em ordem."""
         lista: list[tuple[str, int, str]] = []
-        # [FLAVOUR] "Abrir para LAN": se o peer anunciou na rede local, tenta o IP da LAN primeiro
         if self.lan is not None:
             achado = self.lan.fresh(rec.peer_id)
             if achado is not None:
                 lista.append((achado[0], achado[1], "lan"))
-        # [ROBUSTEZ] mesmo IP público que o meu = mesmo NAT (mesma casa, mesma rede).
-        # Conectar no IP público de dentro da rede exige port forwarding e "hairpin
-        # NAT" no roteador. Antes, tentamos o loopback (pode ser a mesma máquina);
-        # o HELLO_OK confere se quem respondeu é mesmo o peer certo.
         if self.public_ip and rec.ip == self.public_ip and not _eh_loopback(rec.ip):
             lista.append(("127.0.0.1", rec.port, "loopback"))
         lista.append((rec.ip, rec.port, "rdv"))
@@ -343,8 +286,6 @@ class P2PForcaApp:
                 unicos.append((ip, porta, via))
         return unicos
 
-    # ----- eventos de conexão ------------------------------------------------
-
     def _peer_subiu(self, peer_id: str, conn) -> None:
         self.table.mark_connected(peer_id, conn.direction)
         self._saiu_de_vez.discard(peer_id)
@@ -353,30 +294,24 @@ class P2PForcaApp:
     def _peer_caiu(self, peer_id: str, conn, motivo: str) -> None:
         """A última conexão com o peer caiu (STALE, socket fechado ou BYE)."""
         rec = self.table.get(peer_id)
-        # [REQUISITO] (spec: Gerenciamento de Conexões, "Reconciliação") quem sumiu do
-        # Rendezvous já está GONE e continua GONE: não vira STALE nem ganha reconexão
         de_vez = peer_id in self._saiu_de_vez or (rec is not None and rec.state == GONE)
         self.table.mark_disconnected(peer_id, motivo, graceful=de_vez)
         self.host.on_peer_down(peer_id, motivo)
         self.player.on_peer_down(peer_id, motivo, graceful=de_vez)
 
     def _ficou_stale(self, conn) -> None:
-        """[REQUISITO] (spec: PING / PONG) STALE: fecha a conexão; a reconexão vem pela PeerTable."""
         limite = self.cfg["ping_miss_limit"]
         conn.close(f"STALE ({limite} PINGs sem PONG)", flush=False)
 
     def on_bye(self, conn, msg: dict) -> None:
-        """[REQUISITO] (spec: BYE / BYE_OK) quem recebe BYE responde BYE_OK e fecha."""
         motivo = msg.get("reason") if isinstance(msg.get("reason"), str) else ""
         log.info("BYE de %s (reason=%s); respondendo BYE_OK", conn.peer_id, motivo or "-")
         conn.send(build("BYE_OK", src=self.my_id, dst=conn.peer_id, msg_id=msg.get("msg_id")))
         if motivo == "shutdown":
-            # [DECISÃO 9] saiu de vez: vai para GONE, sem tentativas de reconexão
             self._saiu_de_vez.add(conn.peer_id)
         conn.close("BYE recebido (" + (motivo or "-") + ")", flush=True)
 
     def on_chat(self, conn, msg: dict) -> None:
-        """[BÔNUS] CHAT: se eu hospedo a partida, repasso; se eu jogo nela, mostro."""
         if self.host.is_active() and msg["game_id"] == self.host.game_id:
             self.host.on_chat(conn, msg)
         elif (self.player.state != PLAYER_IDLE and conn.peer_id == self.player.host_id
@@ -385,18 +320,8 @@ class P2PForcaApp:
         else:
             self.router.send_error(conn, msg, ERR_INVALID_STATE, "CHAT fora de uma partida em comum")
 
-    # ----- encerramento ------------------------------------------------------
-
     async def shutdown(self) -> None:
-        """/quit: encerra na ordem da spec (Cenário 10).
-
-        [REQUISITO] (spec: Interface, /quit; BYE / BYE_OK; Cenário 10) e [DECISÃO 7]:
-          1. host com partida: GAME_OVER ABORTED (host_shutdown) para os jogadores;
-             jogador em partida: LEAVE e espera LEAVE_OK;
-          2. BYE para todos os vizinhos, esperando BYE_OK até 2 s;
-          3. UNREGISTER no Rendezvous.
-        A fila de saída de cada conexão garante que o GAME_OVER sai antes do BYE.
-        """
+        """/quit: encerra na ordem da spec."""
         if self._encerrando:
             return
         self._encerrando = True
@@ -430,8 +355,6 @@ class P2PForcaApp:
         if self.cli is not None:
             self.cli.stop()
         log.info("Application stopped.")
-
-    # ----- comandos chamados pela CLI ----------------------------------------
 
     async def cmd_peers(self, escopo: str | None) -> list[str]:
         """/peers [* | #namespace]: faz um DISCOVER agora e lista."""
@@ -476,7 +399,6 @@ class P2PForcaApp:
         return f"{visual.dot(rec.state)} {rec.peer_id:<22} {endereco:<22} {rec.state:<10}{extra}"
 
     def conn_lines(self) -> list[str]:
-        """/conn: [REQUISITO] (spec: Interface) conexões ativas com inbound/outbound, estado e RTT."""
         conexoes = sorted(self.server.all(), key=lambda c: c.peer_id)
         linhas = [f"Conexões ativas: {len(conexoes)}"]
         bolinha = visual.dot(CONNECTED)
@@ -489,7 +411,6 @@ class P2PForcaApp:
         return linhas
 
     def rtt_lines(self) -> list[str]:
-        """/rtt: [REQUISITO] (spec: Interface) RTT médio por peer (últimos 10 PING/PONG)."""
         conexoes = sorted(self.server.all(), key=lambda c: c.peer_id)
         if not conexoes:
             return ["Nenhuma conexão ativa"]
@@ -513,7 +434,6 @@ class P2PForcaApp:
         return f"Reconciliação feita; {quantos} peer(s) serão discados agora"
 
     async def cmd_games(self) -> list[str]:
-        """/games: [REQUISITO] (spec: GAME_LIST) consolida as respostas de todos os vizinhos."""
         achados = await self.player.list_games()
         if self.host.is_active():
             achados.append((self.my_id, self.host._game_summary()))
@@ -529,7 +449,6 @@ class P2PForcaApp:
             letras = jogo.get("word_length")
             vidas = jogo.get("lives")
             status = "" if jogo.get("status") == "OPEN" else "  [" + str(jogo.get("status")) + "]"
-            # [FLAVOUR] como a lista de servidores do Minecraft: jogadores/máximo e a barra de ping
             linhas.append(f"  {game_id}  host={pid}  {jogadores}/{maximo} jogadores  {letras} letras  "
                           f"{vidas} vidas  {visual.signal_bars(rtt)}{status}")
         return linhas
@@ -549,7 +468,6 @@ class P2PForcaApp:
         return self.host.create(args[0], max_players)
 
     def cmd_say(self, texto: str) -> tuple[bool, str]:
-        """[BÔNUS] /say: host fala com todos; jogador manda para o host repassar."""
         if not texto.strip():
             return False, "Uso: /say <texto>"
         if self.host.is_active():
@@ -557,13 +475,6 @@ class P2PForcaApp:
         return self.player.say(texto)
 
     def status_lines(self) -> list[str]:
-        """[REQUISITO] (spec: Interface, /status) estado local da partida em que estamos.
-
-        Ordem: a partida que hospedamos (OPEN/RUNNING), depois a partida em que
-        jogamos e, por último, o resultado da que hospedamos e ainda está em
-        FINISHED. Assim, quem terminou de hospedar e entrou em outra partida vê
-        a partida em que está jogando.
-        """
         if self.host.is_active():
             return self.host.status_lines()
         if self.player.state != PLAYER_IDLE:
@@ -582,7 +493,6 @@ class P2PForcaApp:
         return True, "Nível do log na tela: " + nivel
 
     def nat_lines(self) -> list[str]:
-        """[FLAVOUR] /nat: o painel "quem alcança quem"."""
         veredito = self.nat_verdict
         linhas = ["IP local: " + (self.local_ip or "?"),
                   "IP público (visto pelo Rendezvous): " + (self.public_ip or "?")]
@@ -606,7 +516,6 @@ class P2PForcaApp:
         return linhas
 
     def lan_lines(self) -> list[str]:
-        """[FLAVOUR] /lan: o que o 'Abrir para LAN' viu."""
         if self.lan is None or not self.lan.active:
             return ["Descoberta na LAN desligada (--no-lan, ou a rede não aceitou multicast)"]
         linhas = [f"Anunciando {self.my_id} em {self.lan.group}:{self.lan.port} (formato 'Abrir para LAN' do Minecraft)"]

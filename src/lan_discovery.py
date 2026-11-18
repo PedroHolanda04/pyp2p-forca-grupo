@@ -1,56 +1,13 @@
 # =============================================================================
 # PyP2P-Forca - Jogo da Forca P2P
 # Redes de Computadores - UnB - 2026/2 - Prof. Marcos F. Caetano
-# >>> EQUIPE (preenchido por scripts/preencher_equipe.py a partir de equipe.json)
 # Grupo: 6
 # Integrantes:
 #   Artur Kohara Guerra - matrícula 231025181
 #   Bernardo Gomes Rodrigues - matrícula 231034190
 #   Pedro do Nascimento Holanda - matrícula 232005998
-# <<< EQUIPE
 # =============================================================================
-"""
-lan_discovery.py: "Abrir para LAN" de verdade, com o protocolo do Minecraft.
 
-O que faz:
-    A cada 1,5 s manda um datagrama UDP multicast para 224.0.2.60:4445 com o
-    texto [MOTD]PyP2P-Forca <peer_id> | <status>[/MOTD][AD]<porta>[/AD], que é
-    exatamente o formato que o Minecraft usa quando alguém clica em "Abrir para
-    LAN". E escuta os anúncios dos outros.
-
-Para que serve no nosso protocolo:
-    Só para ESCOLHER O ENDEREÇO de conexão. Quem está na rede (membership)
-    continua sendo decidido pelo Rendezvous, como a spec manda. Isso resolve um
-    problema real: dois peers na mesma casa aparecem no Rendezvous com o MESMO
-    IP público, e conectar no IP público de dentro da própria rede exige port
-    forwarding e "hairpin NAT" no roteador, o que quase nunca funciona. Se o
-    peer anunciou na LAN, conectamos pelo IP da LAN e nem passamos pelo
-    roteador. Não muda nada no protocolo entre peers: a conexão TCP, o HELLO e
-    o resto são iguais.
-
-Conceitos de Redes:
-    - multicast IP: um datagrama entregue a todos que entraram no grupo
-      (IGMP); com TTL 1 ele não passa do roteador, fica na rede local;
-    - o IP do anunciante vem do endereço de ORIGEM do datagrama, não de um
-      campo do texto, igualzinho ao Rendezvous, que anota o IP de origem da
-      conexão;
-    - na linguagem do ICE (RFC 8445, usado no WebRTC): o anúncio da LAN dá o
-      "host candidate", o Rendezvous dá o endereço público (algo como um
-      "server reflexive") e o relay do Hamachi seria o "relayed".
-
-Analogia Minecraft/Hamachi:
-    É o mesmo pacote do Minecraft: abra o Minecraft na mesma rede, vá em
-    Multijogador, e o nosso peer aparece na lista de mundos LAN (se clicar,
-    não entra, claro: a porta fala JSON, não o protocolo do Minecraft). E se
-    alguém abrir um mundo do Minecraft para LAN, o nosso log mostra.
-    Na época do Hamachi, o mundo LAN às vezes não aparecia porque o Windows
-    mandava o multicast pela placa de rede física, e não pela do Hamachi (o
-    truque era mexer na ordem dos adaptadores). Aqui é a opção lan_interface.
-
-Categoria: [FLAVOUR] (o arquivo inteiro). Ligado por padrão, desliga com --no-lan.
-Se falhar (rede sem multicast, Wi-Fi que isola os clientes), só avisa no log e o
-programa segue normal.
-"""
 from __future__ import annotations
 
 import asyncio
@@ -70,7 +27,7 @@ VALIDADE = 10.0   # segundos que um anúncio continua valendo
 
 
 def build_announcement(peer_id: str, porta: int, status: str) -> bytes:
-    """Monta o anúncio no formato do Minecraft: [MOTD]texto[/MOTD][AD]porta[/AD]."""
+    """Monta o anúncio: [MOTD]texto[/MOTD][AD]porta[/AD]."""
     return f"[MOTD]{PREFIXO}{peer_id} | {status}[/MOTD][AD]{porta}[/AD]".encode("utf-8")
 
 
@@ -87,7 +44,7 @@ def parse_announcement(dados: bytes) -> tuple[str, int | None] | None:
 
 
 def peer_id_from_motd(motd: str) -> str | None:
-    """Se o anúncio for de um peer nosso, devolve o peer_id; se for do Minecraft, None."""
+    """Se o anúncio for de um peer nosso, devolve o peer_id."""
     if not motd.startswith(PREFIXO):
         return None
     candidato = motd[len(PREFIXO):].split(" ", 1)[0]
@@ -140,7 +97,7 @@ class LanDiscovery:
     def _criar_socket(self) -> socket.socket:
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
         try:
-            # vários processos na mesma máquina (alice, bob, carol) escutam a mesma porta UDP
+            # vários processos na mesma máquina escutam a mesma porta UDP
             s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             if hasattr(socket, "SO_REUSEPORT"):
                 try:
@@ -176,7 +133,7 @@ class LanDiscovery:
         if lido is None:
             return
         motd, porta = lido
-        ip = endereco[0]   # o IP vem da origem do datagrama, como no Minecraft e no Rendezvous
+        ip = endereco[0]   # o IP vem da origem do datagrama, como no Rendezvous
         peer_id = peer_id_from_motd(motd)
         if peer_id is not None:
             if peer_id == self.my_id or porta is None:

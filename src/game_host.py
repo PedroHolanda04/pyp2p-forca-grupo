@@ -1,54 +1,13 @@
 # =============================================================================
 # PyP2P-Forca - Jogo da Forca P2P
 # Redes de Computadores - UnB - 2026/2 - Prof. Marcos F. Caetano
-# >>> EQUIPE (preenchido por scripts/preencher_equipe.py a partir de equipe.json)
 # Grupo: 6
 # Integrantes:
 #   Artur Kohara Guerra - matrícula 231025181
 #   Bernardo Gomes Rodrigues - matrícula 231034190
 #   Pedro do Nascimento Holanda - matrícula 232005998
-# <<< EQUIPE
 # =============================================================================
-"""
-game_host.py: o lado do host da partida (quem deu /create).
 
-O que faz:
-    Máquina de estados do host:
-
-          /create                 /start (>= 1 jogador)
-      IDLE -------> OPEN ---------------------------> RUNNING
-        ^            | JOIN/LEAVE/GAME_LIST              | GUESS, LEAVE, timeout,
-        |            | /cancel                           | jogador STALE -> STATE
-        |            v                                   v
-        +------ FINISHED <------ GAME_OVER (WON | LOST | ABORTED)
-              (responde GAME_LIST_OK com FINISHED por 60 s, depois IDLE)
-
-    O host guarda a palavra, valida cada jogada (usando hangman.py), controla
-    os turnos e o timeout de turno, e difunde o estado (STATE) para todos os
-    jogadores depois de qualquer mudança.
-
-Onde entra no fluxo:
-    O message_router.py entrega GAME_LIST, JOIN, LEAVE, GUESS e CHAT aqui. A
-    CLI chama create(), start() e cancel(). O p2p_client.py avisa quando a
-    conexão com um jogador cai (on_peer_down). Para mandar mensagem, o host usa
-    o PeerServer (send_to), pela mesma conexão TCP da malha.
-
-Conceitos de Redes e de sistemas distribuídos:
-    - estado autoritativo num nó só (o host): os jogadores só exibem o que o
-      host manda; não existe estado de jogo trocado entre jogadores;
-    - topologia em estrela por partida, montada em cima da malha;
-    - número de sequência (seq) no STATE para o jogador descartar estado velho;
-    - o papel de host é temporário: qualquer peer pode ser host, e o papel some
-      quando a partida acaba ("P2P híbrido com coordenação eleita por partida").
-
-Analogia Minecraft/Hamachi:
-    É o "Abrir para LAN": quem abre o mundo vira o servidor, e o mundo só existe
-    enquanto ele está online. Se o host cai, a partida cai junto (a migração de
-    host é bônus e fica para a próxima rodada).
-
-Categoria predominante: [REQUISITO] (spec: Mensagens de lobby; Mensagens de partida;
-Regras do jogo; Máquina de estados, Host; Tratamento de falhas)
-"""
 from __future__ import annotations
 
 import asyncio
@@ -105,10 +64,7 @@ class GameHost:
         self._finished_ate = 0.0
         self._chat_ultimo: dict[str, float] = {}
 
-    # ----- consultas ---------------------------------------------------------
-
     def is_active(self) -> bool:
-        """Hospedando uma partida aberta ou em andamento?"""
         return self.status in (OPEN, RUNNING)
 
     def active_players(self) -> list[str]:
@@ -117,7 +73,7 @@ class GameHost:
         return list(self.players)
 
     def lan_status(self) -> str:
-        """Texto curto para o anúncio na LAN (aparece como nome do mundo no Minecraft)."""
+        """Texto curto para o anúncio na LAN."""
         if self.status == OPEN:
             return f"partida aberta {len(self.players)}/{self.max_players}"
         if self.status == RUNNING:
@@ -130,20 +86,11 @@ class GameHost:
         return {"game_id": self.game_id, "host": self.my_id, "status": self.status, "players": jogadores,
                 "max_players": self.max_players, "lives": self.lives_initial, "word_length": len(self.word or "")}
 
-    # ----- comandos da CLI ---------------------------------------------------
-
     def create(self, palavra_bruta: str, max_players: int | None = None) -> tuple[bool, str]:
-        """/create <palavra> [max_players]: abre uma partida e vira host.
-
-        [REQUISITO] (spec: Regras do jogo, item 2) a palavra é normalizada
-        (minúsculas, sem acento) e recusada se sobrar caractere inválido. O
-        word_hash é calculado sobre a palavra já normalizada.
-        """
+        """/create <palavra> [max_players]: abre uma partida e vira host."""
         if self.is_active():
             return False, "você já hospeda uma partida (use /cancel antes)"
         if self.status == FINISHED:
-            # [REQUISITO] (spec: Máquina de estados, Host) o /create só sai de IDLE. A partida
-            # que terminou fica em FINISHED por 60 s, respondendo GAME_LIST_OK com esse status.
             falta = max(1, int(self._finished_ate - time.monotonic() + 0.999))
             return False, (f"a partida anterior ainda fica {falta} s em FINISHED, como a spec manda; "
                            "espere para criar outra")
@@ -154,9 +101,6 @@ class GameHost:
             return False, "max_players precisa ser pelo menos 1"
         self._cancelar_timers()
         self._reset()
-        # [REQUISITO] (spec: Identidade e Escopo) game_id = <host_peer_id>/<8 hex>:
-        # o prefixo garante que é único sem coordenação; o sufixo separa partidas
-        # seguidas do mesmo host.
         self.game_id = f"{self.my_id}/{secrets.token_hex(4)}"
         self.word = palavra
         self.word_hash = word_hash(palavra)
@@ -164,7 +108,6 @@ class GameHost:
         self.lives_initial = self.default_lives
         self.status = OPEN
         log.info("Game %s created (word_length=%d, lives=%d)", self.game_id, len(palavra), self.lives_initial)
-        # [FLAVOUR] a mensagem que o Minecraft mostra no "Abrir para LAN"
         game_log.info("Jogo local hospedado na porta %s. Os outros entram com /join %s",
                       self.listen_port if self.listen_port is not None else "?", self.my_id)
         return True, f"partida {self.game_id} criada ({len(palavra)} letras, até {self.max_players} jogadores)"
@@ -180,11 +123,7 @@ class GameHost:
         return self.create(pick_random(palavras), max_players)
 
     def start(self) -> tuple[bool, str]:
-        """/start: OPEN -> RUNNING. Manda GAME_START a cada jogador e logo depois o STATE seq=1.
-
-        [REQUISITO] (spec: Regras do jogo, item 1) o host não joga e precisa de
-        pelo menos 1 jogador; /start com 0 jogadores é recusado aqui mesmo.
-        """
+        """/start: OPEN -> RUNNING. Manda GAME_START a cada jogador e logo depois o STATE seq=1."""
         if self.status != OPEN:
             return False, "não há partida aberta para iniciar"
         if not self.players:
@@ -200,39 +139,26 @@ class GameHost:
         log.info("Game %s started: players=%s", self.game_id, ", ".join(self.players))
         game_log.info("Partida iniciada com %d jogador(es). Ordem dos turnos: %s",
                       len(self.players), ", ".join(self.players))
-        # [REQUISITO] (spec: GAME_START) imediatamente depois vem o primeiro STATE (seq 1)
         self._difundir_state(reiniciar_timer=True)
         return True, "partida iniciada"
 
     def cancel(self) -> tuple[bool, str]:
-        """/cancel: OPEN ou RUNNING -> ABORTED.
-
-        [DECISÃO 5] a spec só define os motivos "host_shutdown" e "no_players";
-        usamos host_shutdown, que a spec descreve como "host encerrou".
-        """
+        """/cancel: OPEN ou RUNNING -> ABORTED."""
         if not self.is_active():
             return False, "não há partida para cancelar"
         self._encerrar("ABORTED", reason="host_shutdown")
         return True, "partida cancelada"
 
     def abort_for_shutdown(self) -> None:
-        """/quit com partida aberta ou em andamento: GAME_OVER ABORTED antes do BYE.
-
-        [REQUISITO] (spec: BYE / BYE_OK) se quem manda BYE shutdown é host de
-        partida em andamento, antes manda GAME_OVER result ABORTED aos jogadores.
-        """
+        """/quit com partida aberta ou em andamento: GAME_OVER ABORTED antes do BYE."""
         if self.is_active():
             self._encerrar("ABORTED", reason="host_shutdown")
 
-    # ----- mensagens de lobby ------------------------------------------------
-
     def on_game_list(self, conn, msg: dict) -> None:
-        """[REQUISITO] (spec: GAME_LIST / GAME_LIST_OK) zero ou uma partida; um peer sem partida responde []."""
         jogos = [] if self.status == IDLE else [self._game_summary()]
         conn.send(build("GAME_LIST_OK", src=self.my_id, dst=conn.peer_id, msg_id=msg.get("msg_id"), games=jogos))
 
     def on_join(self, conn, msg: dict) -> None:
-        """[REQUISITO] (spec: JOIN / JOIN_OK / JOIN_ERR) com todos os casos de JOIN_ERR."""
         quem = conn.peer_id
         game_id = msg["game_id"]
 
@@ -262,38 +188,25 @@ class GameHost:
             self.players.append(quem)
             aceitar(list(self.players), False)
             log.info("%s joined (%d/%d)", quem, len(self.players), self.max_players)
-            game_log.info("%s entrou no jogo", quem)   # [FLAVOUR] como o "fulano joined the game"
+            game_log.info("%s entrou no jogo", quem)
             return
 
-        # RUNNING
         jogo = self.game
         if quem not in jogo.ever_players:
-            # [REQUISITO] (spec: JOIN, regras) src novo em partida RUNNING: game_running
             recusar("game_running")
             return
         if quem in jogo.turns.players:
-            # [DECISÃO 3] ainda estava no rodízio (o host não tinha percebido a queda):
-            # aceita como rejoin, mantém a posição e manda o STATE corrente
             aceitar(list(jogo.turns.players), True)
             conn.send(self._state_msg(quem))
             log.info("%s rejoined (ainda estava no rodízio)", quem)
             return
-        # [REQUISITO] (spec: Tratamento de falhas, "Jogador volta") rejoin: true,
-        # depois o STATE corrente; o jogador volta no fim do rodízio
         jogo.readd_player(quem)
         aceitar(list(jogo.turns.players), True)
         log.info("%s rejoined — back at the end of the turn order", quem)
         game_log.info("%s voltou para o jogo", quem)
-        # [ROBUSTEZ] o STATE de quem voltou vai pela MESMA conexão do JOIN_OK. Se o
-        # JOIN chegou por uma conexão que ainda não é a atual (desempate em
-        # andamento), por outra conexão o STATE poderia chegar antes do JOIN_OK.
         self._difundir_state(conexao_de=(quem, conn))
 
     def on_leave(self, conn, msg: dict) -> None:
-        """[REQUISITO] (spec: LEAVE / LEAVE_OK) saída voluntária, antes ou durante a partida.
-
-        [DECISÃO 5] sempre responde LEAVE_OK (sair é idempotente).
-        """
         quem = conn.peer_id
         conn.send(build("LEAVE_OK", src=self.my_id, dst=quem, msg_id=msg.get("msg_id"), game_id=msg["game_id"]))
         if self.status == IDLE or msg["game_id"] != self.game_id:
@@ -301,12 +214,7 @@ class GameHost:
         self._remover_jogador(quem, "LEAVE", caiu=False)
 
     def on_peer_down(self, peer_id: str, motivo: str) -> None:
-        """A conexão com um jogador caiu (3 PINGs sem PONG ou socket fechado).
-
-        [REQUISITO] (spec: Tratamento de falhas, "Jogador cai") remove da
-        partida e difunde STATE; se era a vez dele, o turno passa; se não sobra
-        ninguém, ABORTED.
-        """
+        """A conexão com um jogador caiu (3 PINGs sem PONG ou socket fechado)."""
         if self.status in (OPEN, RUNNING):
             self._remover_jogador(peer_id, motivo, caiu=True)
 
@@ -319,7 +227,6 @@ class GameHost:
                 else:
                     log.info("%s left (%d/%d)", quem, len(self.players), self.max_players)
                 game_log.info("%s saiu do jogo", quem)
-            # [DECISÃO 5] em OPEN a partida continua aberta mesmo com 0 jogadores
             return
         if self.status != RUNNING or self.game is None:
             return
@@ -331,24 +238,11 @@ class GameHost:
             log.info("%s left the game", quem)
         game_log.info("%s saiu do jogo", quem)
         if not self.game.turns.players:
-            # [REQUISITO] (spec: LEAVE / LEAVE_OK) sem jogadores: GAME_OVER ABORTED
-            # enviado a ninguém, só registrado, e volta a IDLE
             self._encerrar("ABORTED", reason="no_players", para_ninguem=True)
             return
-        # [REQUISITO] (spec: STATE) STATE depois de qualquer mudança, inclusive saída.
-        # Se era a vez dele, TurnOrder.remove já passou a vez para o seguinte.
         self._difundir_state()
 
-    # ----- mensagens de partida ----------------------------------------------
-
     def on_guess(self, conn, msg: dict) -> None:
-        """[REQUISITO] (spec: GUESS / GUESS_RESULT) valida a jogada e responde só ao autor.
-
-        [DECISÃO 4] ordem das checagens: partida existe e quem manda é jogador
-        (senão ERROR invalid_state, como no exemplo de ERROR da spec), partida
-        RUNNING (senão game_not_running), vez, formato e letra repetida (essas
-        três ficam no hangman.py).
-        """
         quem = conn.peer_id
         if self.status == IDLE or msg["game_id"] != self.game_id:
             self.send_error(conn, msg, ERR_INVALID_STATE, "GUESS received but no game running")
@@ -364,7 +258,6 @@ class GameHost:
         letra = msg.get("letter")
         palavra = msg.get("word")
         if (letra is None) == (palavra is None):
-            # [REQUISITO] (spec: GUESS) exatamente um dos campos letter ou word
             self.send_error(conn, msg, ERR_BAD_REQUEST, "GUESS precisa de exatamente um dos campos letter ou word")
             return
 
@@ -376,7 +269,6 @@ class GameHost:
             descricao = "word=" + palavra
 
         if not resultado.accepted:
-            # [REQUISITO] (spec: GUESS_RESULT) jogada recusada não consome o turno nem gera STATE
             self._responder_guess(conn, msg, accepted=False, reason=resultado.reason)
             log.info("GUESS %s %s → rejected (%s)", quem, descricao, resultado.reason)
             return
@@ -398,8 +290,6 @@ class GameHost:
             campos["reason"] = reason
         conn.send(build("GUESS_RESULT", src=self.my_id, dst=conn.peer_id, msg_id=msg.get("msg_id"), **campos))
 
-    # ----- STATE e turnos ----------------------------------------------------
-
     def _state_msg(self, destino: str) -> dict:
         """STATE autoritativo (spec: STATE)."""
         jogo = self.game
@@ -408,14 +298,7 @@ class GameHost:
                      players=list(jogo.turns.players), last_guess=jogo.last_guess)
 
     def _difundir_state(self, reiniciar_timer: bool = False, conexao_de: tuple | None = None) -> None:
-        """Manda o STATE para todos os jogadores, com seq + 1.
-
-        [REQUISITO] (spec: STATE) seq começa em 1 e cresce de 1 a cada STATE; o
-        jogador descarta STATE com seq menor ou igual ao último que aplicou.
-        O host gera uma mensagem para cada jogador (difusão na aplicação), sempre
-        pela conexão direta com ele: não existe relay.
-        conexao_de=(peer_id, conexão): para esse jogador, usa essa conexão.
-        """
+        """Manda o STATE para todos os jogadores, com seq + 1."""
         self.seq += 1
         turno = self.game.turns.current
         if reiniciar_timer or turno != self._turn_owner:
@@ -428,11 +311,6 @@ class GameHost:
         log.debug("STATE seq=%d masked=%s lives=%d turn=%s", self.seq, self.game.masked, self.game.lives, turno)
 
     def _iniciar_timer_do_turno(self, turno: str | None) -> None:
-        """[REQUISITO] (spec: Regras do jogo, item 7) timeout de turno.
-
-        Cada turno tem um número de geração. Se o turno mudar antes do timer
-        disparar, o timer antigo vê que a geração mudou e não faz nada.
-        """
         self._cancelar_timer_do_turno()
         self._turn_owner = turno
         if turno is None:
@@ -465,18 +343,8 @@ class GameHost:
             self._linger_handle.cancel()
             self._linger_handle = None
 
-    # ----- fim de partida ----------------------------------------------------
-
     def _encerrar(self, resultado: str, *, reason: str | None = None, para_ninguem: bool = False) -> None:
-        """Manda GAME_OVER e passa para FINISHED (ou IDLE, quando ninguém sobrou).
-
-        [REQUISITO] (spec: GAME_OVER) result WON/LOST/ABORTED, a palavra
-        revelada, o vencedor (quem completou a palavra) e os pontos de cada
-        jogador. O jogador confere sha256(word) com o word_hash do GAME_START.
-        [DECISÃO 5] em WON/LOST vai GUESS_RESULT e depois GAME_OVER, sem STATE
-        final, como no exemplo de sessão da spec. scores inclui todo mundo que
-        jogou, mesmo com 0.
-        """
+        """Manda GAME_OVER e passa para FINISHED (ou IDLE, quando ninguém sobrou)."""
         self._cancelar_timer_do_turno()
         jogo = self.game
         destinos = [] if para_ninguem else self.active_players()
@@ -511,7 +379,6 @@ class GameHost:
             self._voltar_para_idle()
             return
         self.status = FINISHED
-        # [REQUISITO] (spec: Máquina de estados, Host) FINISHED por 60 s, depois IDLE
         self._finished_ate = time.monotonic() + self.finished_linger
         self._linger_handle = asyncio.get_running_loop().call_later(self.finished_linger, self._fim_do_finished)
 
@@ -523,17 +390,7 @@ class GameHost:
         self._cancelar_timers()
         self._reset()
 
-    # ----- chat --------------------------------------------------------------
-
     def on_chat(self, conn, msg: dict) -> None:
-        """[BÔNUS] (spec: Critérios de Avaliação, "chat na partida (CHAT difundido pelo host)").
-
-        [DECISÃO 10] a spec não define o formato; o nosso está em docs/DECISOES.md.
-        O jogador manda o CHAT para o host; o host repassa para os outros
-        jogadores, gerando uma mensagem nova para cada um (difusão, não relay:
-        o ttl continua 1). Só jogador da partida pode falar, e no máximo uma
-        mensagem por segundo.
-        """
         quem = conn.peer_id
         if not self.is_active() or msg["game_id"] != self.game_id:
             self.send_error(conn, msg, ERR_INVALID_STATE, "não há partida com esse game_id neste host")
@@ -546,14 +403,13 @@ class GameHost:
             log.info("CHAT de %s descartado (mais de 1 mensagem por segundo)", quem)
             return
         self._chat_ultimo[quem] = agora
-        texto = clean_text(msg["text"], CHAT_MAX_LEN)   # [ROBUSTEZ] sem ANSI nem controle
+        texto = clean_text(msg["text"], CHAT_MAX_LEN)
         if not texto:
             return
         chat_log.info("<%s> %s", quem, texto)
         self._repassar_chat(quem, texto, exceto=quem)
 
     def say(self, texto_bruto: str) -> tuple[bool, str]:
-        """[BÔNUS] /say do próprio host: vai para todos os jogadores."""
         if not self.is_active():
             return False, "não há partida"
         texto = clean_text(texto_bruto, CHAT_MAX_LEN)
@@ -573,8 +429,6 @@ class GameHost:
                 continue
             conn.send(build("CHAT", src=self.my_id, dst=jogador, game_id=self.game_id, text=texto,
                             **{"from": autor}))
-
-    # ----- exibição ----------------------------------------------------------
 
     def status_lines(self) -> list[str]:
         """Linhas do /status visto pelo host (formato mínimo da spec, seção Interface)."""
@@ -604,5 +458,5 @@ class GameHost:
         linhas.append(f"Palavra: {palavra}     Vidas: {jogo.lives} / {jogo.initial_lives}     Erradas: {erradas}")
         linhas.append(f"Jogadores: {jogadores}   Vez de: {jogo.turns.current}{restantes}")
         linhas.append(f"(você é o host; palavra secreta: {jogo.word})")
-        linhas += visual.gallows(jogo.lives, jogo.initial_lives)   # [REQUISITO] (spec: Interface, /status: "forca")
+        linhas += visual.gallows(jogo.lives, jogo.initial_lives)
         return linhas

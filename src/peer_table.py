@@ -1,48 +1,13 @@
 # =============================================================================
 # PyP2P-Forca - Jogo da Forca P2P
 # Redes de Computadores - UnB - 2026/2 - Prof. Marcos F. Caetano
-# >>> EQUIPE (preenchido por scripts/preencher_equipe.py a partir de equipe.json)
 # Grupo: 6
 # Integrantes:
 #   Artur Kohara Guerra - matrícula 231025181
 #   Bernardo Gomes Rodrigues - matrícula 231034190
 #   Pedro do Nascimento Holanda - matrícula 232005998
-# <<< EQUIPE
 # =============================================================================
-"""
-peer_table.py: a tabela de peers conhecidos e o estado de cada um.
 
-O que faz:
-    Guarda, para cada peer do namespace, o endereço que o Rendezvous informou e
-    o estado da conexão:
-        DISCOVERED  visto no Rendezvous, ainda sem conexão
-        CONNECTING  discando agora
-        CONNECTED   conectado (depois do HELLO_OK)
-        STALE       a conexão caiu; vai tentar de novo com backoff
-        GONE        saiu do Rendezvous ou esgotou as tentativas
-    Depois de cada DISCOVER, reconcilia a tabela com a lista do servidor e
-    calcula quando tentar de novo cada peer (backoff exponencial).
-
-Onde entra no fluxo:
-    O p2p_client.py chama reconcile() depois de cada DISCOVER, pergunta
-    due_for_dial() a cada segundo para saber quem discar, e avisa quando uma
-    discagem falha ou uma conexão abre ou cai.
-
-Conceitos de Redes:
-    - churn: peers entram e saem o tempo todo, então a visão da rede precisa
-      ser atualizada sempre (descoberta contínua);
-    - backoff exponencial: espera 2, 4, 8, 16... segundos entre tentativas para
-      não martelar um peer que não responde (a mesma ideia do Ethernet depois
-      de colisão e do TCP depois de timeout);
-    - registro com prazo (soft-state): um peer que morre sem UNREGISTER continua
-      na lista do servidor até o TTL acabar (até 2 h no padrão).
-
-Analogia Minecraft/Hamachi:
-    É a lista de membros do Hamachi com as bolinhas de cada um (o /peers e o
-    /conn desenham essas bolinhas).
-
-Categoria predominante: [REQUISITO] (spec: Gerenciamento de Conexões e Reconexões)
-"""
 from __future__ import annotations
 
 import logging
@@ -72,7 +37,7 @@ class PeerRecord:
     port: int | None = None
     rdv_ttl: int | None = None
     registered_at: float | None = None   # estimativa local de quando ele fez o último REGISTER
-    in_rdv: bool = False                 # apareceu no último DISCOVER?
+    in_rdv: bool = False
     state: str = DISCOVERED
     attempts: int = 0
     next_attempt_at: float = 0.0
@@ -107,8 +72,6 @@ class PeerTable:
         self._clock = clock
         self._peers: dict[str, PeerRecord] = {}
 
-    # ----- consultas ---------------------------------------------------------
-
     def get(self, peer_id: str) -> PeerRecord | None:
         return self._peers.get(peer_id)
 
@@ -116,12 +79,6 @@ class PeerTable:
         return [self._peers[k] for k in sorted(self._peers)]
 
     def backoff(self, falhas: int) -> float:
-        """[REQUISITO] (spec: Gerenciamento de Conexões) base_backoff × 2^n, limitado a max_backoff.
-
-        [DECISÃO 13] n = número de tentativas que já falharam. Depois de uma queda, com base 2:
-        2 s até a 1ª reconexão (n = 0), 4 s depois da 1ª falha, 8 s, 16 s, 32 s, e
-        o teto de 60 s.
-        """
         return min(self.base_backoff * (2 ** max(falhas, 0)), self.max_backoff)
 
     def due_for_dial(self) -> list[PeerRecord]:
@@ -130,16 +87,8 @@ class PeerTable:
         return [r for r in self._peers.values()
                 if r.state in (DISCOVERED, STALE) and r.in_rdv and r.ip and r.port and agora >= r.next_attempt_at]
 
-    # ----- reconciliação com o Rendezvous ------------------------------------
-
     def reconcile(self, rdv_peers: list[dict]) -> ReconcileResult:
-        """Atualiza a tabela com a lista de um DISCOVER bem-sucedido.
-
-        [REQUISITO] (spec: Gerenciamento de Conexões, "Reconciliação") peers
-        novos entram como DISCOVERED e recebem tentativa de conexão; peers que
-        sumiram do Rendezvous viram GONE. Quem fecha a conexão com BYE é o
-        p2p_client.py, que sabe a idade de cada conexão.
-        """
+        """Atualiza a tabela com a lista de um DISCOVER bem-sucedido."""
         agora = self._clock()
         resultado = ReconcileResult()
         melhores: dict[str, dict] = {}
@@ -159,10 +108,6 @@ class PeerTable:
             idade = max(ttl - expira, 0)   # há quanto tempo foi o último REGISTER dele
             entrada = {"name": nome, "namespace": namespace, "ip": ip, "port": porta, "ttl": ttl,
                        "expires_in": expira, "age": idade}
-
-            # [REQUISITO] (spec: DISCOVER, nota) a resposta inclui o próprio peer:
-            # filtramos pelo par (name, namespace), não pelo IP, porque atrás de
-            # NAT vários peers dividem o mesmo IP.
             if nome == self.my_name and namespace == self.my_namespace:
                 if resultado.self_record is None or idade < resultado.self_record["age"]:
                     resultado.self_record = entrada
@@ -173,10 +118,6 @@ class PeerTable:
             pid = f"{nome}@{namespace}"
             atual = melhores.get(pid)
             if atual is not None:
-                # [ROBUSTEZ] o servidor guarda registros pela chave (ip, namespace, name).
-                # Se o IP público de alguém mudou, ou se dois alunos usam o mesmo
-                # nome, o mesmo peer_id aparece duas vezes. Ficamos com o registro
-                # mais novo (menor idade = ttl - expires_in).
                 if pid not in resultado.duplicates:
                     resultado.duplicates.append(pid)
                 if idade >= atual["age"]:
@@ -189,18 +130,12 @@ class PeerTable:
             if rec is None:
                 rec = PeerRecord(pid, e["name"], e["namespace"])
                 self._peers[pid] = rec
-                # [ROBUSTEZ] o peer de id maior espera um pouco antes de discar o de
-                # id menor, que é quem "vence" o desempate. Isso diminui as conexões
-                # duplicadas sem mudar a regra da spec (todo mundo ainda disca).
                 rec.next_attempt_at = agora + (self.dial_stagger if self.my_id > pid else 0.0)
                 resultado.new.append(pid)
             elif rec.state == GONE:
                 mudou_endereco = (rec.ip, rec.port) != (e["ip"], e["port"])
                 renovou = rec.registered_at is not None and registrado_em > rec.registered_at + RENOVACAO_MINIMA
                 if mudou_endereco or renovou or not rec.in_rdv:
-                    # [DECISÃO 8] GONE "até reaparecer em um DISCOVER" (spec): como um peer
-                    # morto sem UNREGISTER continua na lista até o TTL, só tentamos de
-                    # novo se ele sumiu e voltou, se renovou o registro ou se mudou de endereço.
                     rec.state = DISCOVERED
                     rec.attempts = 0
                     rec.next_attempt_at = agora
@@ -215,8 +150,6 @@ class PeerTable:
                 rec.in_rdv = False
                 resultado.absent.append(pid)
         return resultado
-
-    # ----- eventos -----------------------------------------------------------
 
     def ensure(self, peer_id: str) -> PeerRecord:
         """Garante um registro (ex.: alguém conectou em nós antes de aparecer no DISCOVER)."""
@@ -249,11 +182,7 @@ class PeerTable:
                   self.max_attempts, kind, espera)
 
     def retry_soon(self, peer_id: str, espera: float = 1.0) -> None:
-        """Volta a ficar na fila de discagem daqui a pouco, sem contar como tentativa.
-
-        [ROBUSTEZ] usado quando ainda havia uma discagem antiga em andamento:
-        sem isso o peer ficaria preso em CONNECTING para sempre.
-        """
+        """Volta a ficar na fila de discagem daqui a pouco, sem contar como tentativa."""
         rec = self.ensure(peer_id)
         if rec.state in (CONNECTED, GONE):
             return
@@ -270,12 +199,6 @@ class PeerTable:
         rec.gone_reason = None
 
     def mark_disconnected(self, peer_id: str, reason: str, graceful: bool = False) -> None:
-        """A conexão caiu.
-
-        graceful=True (o peer mandou BYE com reason "shutdown"): ele saiu de vez,
-        então vai para GONE sem tentar reconectar [DECISÃO 9]. Senão: STALE, com
-        reconexão por backoff (spec: Gerenciamento de Conexões).
-        """
         rec = self.ensure(peer_id)
         rec.direction = None
         if graceful:

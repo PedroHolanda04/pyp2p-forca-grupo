@@ -1,40 +1,13 @@
 # =============================================================================
 # PyP2P-Forca - Jogo da Forca P2P
 # Redes de Computadores - UnB - 2026/2 - Prof. Marcos F. Caetano
-# >>> EQUIPE (preenchido por scripts/preencher_equipe.py a partir de equipe.json)
 # Grupo: 6
 # Integrantes:
 #   Artur Kohara Guerra - matrícula 231025181
 #   Bernardo Gomes Rodrigues - matrícula 231034190
 #   Pedro do Nascimento Holanda - matrícula 232005998
-# <<< EQUIPE
 # =============================================================================
-"""
-visual.py: aparência do terminal (cores, bolinhas de status, barras de sinal e
-o desenho da forca).
 
-O que faz:
-    Só formatação de texto. Não muda nada no protocolo nem no estado do jogo.
-
-Onde entra no fluxo:
-    O cli.py usa para montar as tabelas do /conn, /peers, /games, /rtt e
-    /status; o main.py usa para colorir o nível do log no console.
-
-Analogia Minecraft/Hamachi:
-    - As bolinhas imitam o painel do Hamachi, que mostrava cada membro da rede
-      com uma cor: cinza (offline), verde piscando (tentando conectar), verde
-      (conexão direta), vermelho (tráfego bloqueado) e azul (conexão por
-      relay, passando pelos servidores da LogMeIn).
-      A nossa PeerTable tem quase os mesmos estados. A azul não existe aqui
-      porque a spec diz "não há relay nem múltiplos saltos": ou a conexão TCP
-      é direta, ou não existe.
-    - As barras de sinal imitam as barrinhas de ping da lista do TAB do
-      Minecraft, que mostram a latência de cada jogador. Aqui a latência é o
-      RTT medido pelo PING/PONG (keep_alive.py).
-
-Categoria: [FLAVOUR] (o arquivo inteiro). Nada aqui é exigido pela spec, a não
-ser o desenho da forca, que atende à "exibição da forca" do critério 5.
-"""
 from __future__ import annotations
 
 import os
@@ -49,10 +22,7 @@ _CODIGOS = {
 
 
 def configure(color: bool) -> None:
-    """Liga as cores só se pedirem, se a saída for um terminal e se NO_COLOR não estiver definido.
-
-    Em arquivo de log e em saída redirecionada não vai cor nenhuma.
-    """
+    """Liga as cores só se pedirem, se a saída for um terminal e se NO_COLOR não estiver definido."""
     global _usar_cor
     _usar_cor = bool(color) and sys.stdout.isatty() and not os.environ.get("NO_COLOR")
 
@@ -64,8 +34,6 @@ def paint(texto: str, *estilos: str) -> str:
     codigos = ";".join(_CODIGOS[e] for e in estilos if e in _CODIGOS)
     return "\x1b[" + codigos + "m" + texto + "\x1b[0m"
 
-
-# [FLAVOUR] bolinhas de status no estilo do Hamachi
 _BOLINHAS = {
     "CONNECTED": ("●", ("verde",)),
     "CONNECTING": ("●", ("verde", "piscando")),
@@ -86,10 +54,6 @@ def legend() -> str:
             + dot("DISCOVERED") + " descoberto  " + dot("STALE") + " caiu (STALE)  "
             + dot("GONE") + " fora (GONE)  | a bolinha azul do Hamachi (relay) não existe aqui: a spec não tem relay")
 
-
-# [FLAVOUR] barras de sinal no estilo da lista do TAB do Minecraft.
-# Os cortes (150, 300, 600 e 1000 ms) são os que o Minecraft Java usa nas
-# barrinhas de ping, até onde conseguimos apurar.
 _CORTES_MS = [(150, 5), (300, 4), (600, 3), (1000, 2)]
 
 
@@ -113,7 +77,6 @@ def format_rtt(rtt_ms: float | None) -> str:
 # Desenho da forca: 7 estágios, de 0 a 6 erros.
 def gallows(vidas: int, vidas_iniciais: int) -> list[str]:
     """Desenha a forca de acordo com as vidas perdidas.
-
     Se a partida tiver mais ou menos de 6 vidas, os erros são convertidos para
     os 6 estágios do boneco.
     """
@@ -139,5 +102,5 @@ def gallows(vidas: int, vidas_iniciais: int) -> list[str]:
 
 
 def spaced(masked: str) -> str:
-    """Põe espaço entre as letras: _a_a vira _ a _ a (igual ao exemplo do /status da spec)."""
+    """Põe espaço entre as letras: _a_a vira _ a _ a."""
     return " ".join(masked)

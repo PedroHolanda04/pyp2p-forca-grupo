@@ -1,38 +1,13 @@
 # =============================================================================
 # PyP2P-Forca - Jogo da Forca P2P
 # Redes de Computadores - UnB - 2026/2 - Prof. Marcos F. Caetano
-# >>> EQUIPE (preenchido por scripts/preencher_equipe.py a partir de equipe.json)
 # Grupo: 6
 # Integrantes:
 #   Artur Kohara Guerra - matrícula 231025181
 #   Bernardo Gomes Rodrigues - matrícula 231034190
 #   Pedro do Nascimento Holanda - matrícula 232005998
-# <<< EQUIPE
 # =============================================================================
-"""
-protocol.py: formato das mensagens e constantes do protocolo peer-peer.
 
-O que faz:
-    Monta e lê as mensagens JSON que os peers trocam (um objeto JSON por linha,
-    terminado em "\\n"), guarda as constantes do protocolo e a lista de campos
-    que cada tipo de mensagem precisa ter.
-
-Onde entra no fluxo:
-    Todo mundo usa. O peer_connection.py chama encode_line()/decode_line() para
-    transformar dict em bytes e vice-versa; o message_router.py chama
-    check_fields() para validar o que chegou; game_host.py, game_player.py e
-    keep_alive.py chamam build() para criar as mensagens.
-
-Conceitos de Redes:
-    - protocolo de camada de aplicação sobre TCP;
-    - enquadramento (framing) por delimitador: o TCP entrega um fluxo de bytes,
-      sem fronteira de mensagem, então é o "\\n" que separa uma mensagem da
-      outra;
-    - casamento de requisição e resposta pelo msg_id (as respostas repetem o
-      msg_id da requisição).
-
-Categoria predominante: [REQUISITO] (spec: Transporte e Codificação; Envelope comum)
-"""
 from __future__ import annotations
 
 import json
@@ -41,23 +16,14 @@ import unicodedata
 import uuid
 from datetime import datetime, timezone
 
-# -----------------------------------------------------------------------------
-# Constantes
-# -----------------------------------------------------------------------------
-
-# [REQUISITO] (spec: Transporte e Codificação)
 PROTOCOL_VERSION = "1.0"
 MAX_LINE = 32768   # 32 KiB por linha, contando o "\n"
 FIXED_TTL = 1      # ttl é sempre 1 e não decrementa: não existe relay
 
-# [REQUISITO] (spec: HELLO / HELLO_OK) quem não anuncia "hangman" fica na malha,
-# mas nunca recebe mensagem de lobby ou de partida.
 FEATURE_HANGMAN = "hangman"
-# [BÔNUS] chat na partida. Só conversa por chat quem anunciou "chat" no HELLO.
 FEATURE_CHAT = "chat"
 OUR_FEATURES = [FEATURE_HANGMAN, FEATURE_CHAT]
 
-# [REQUISITO] (spec: ERROR) códigos de erro do campo "code"
 ERR_UNKNOWN_TYPE = "unknown_type"
 ERR_BAD_REQUEST = "bad_request"
 ERR_NOT_FOR_ME = "not_for_me"
@@ -65,7 +31,7 @@ ERR_INVALID_STATE = "invalid_state"
 ERR_BAD_JSON = "bad_json"
 
 # Mensagens "de conexão": o par já está identificado pela conexão TCP, por isso
-# elas não levam src/dst (spec: Envelope comum, nota sobre src/dst/timestamp).
+# elas não levam src/dst.
 CONNECTION_TYPES = {"HELLO", "HELLO_OK", "PING", "PONG"}
 SESSION_TYPES = CONNECTION_TYPES | {"BYE", "BYE_OK", "ERROR"}
 LOBBY_TYPES = {"GAME_LIST", "GAME_LIST_OK", "JOIN", "JOIN_OK", "JOIN_ERR", "LEAVE", "LEAVE_OK"}
@@ -73,7 +39,7 @@ GAME_TYPES = {"GAME_START", "STATE", "GUESS", "GUESS_RESULT", "GAME_OVER"}
 CHAT_TYPES = {"CHAT"}  # [BÔNUS]
 KNOWN_TYPES = SESSION_TYPES | LOBBY_TYPES | GAME_TYPES | CHAT_TYPES
 
-# Respostas: repetem o msg_id da mensagem que respondem (spec: Envelope comum).
+# Respostas: repetem o msg_id da mensagem que respondem.
 RESPONSE_TYPES = {
     "HELLO_OK", "PONG", "BYE_OK", "GAME_LIST_OK", "JOIN_OK", "JOIN_ERR", "LEAVE_OK", "GUESS_RESULT",
 }
@@ -87,13 +53,7 @@ class ProtocolError(Exception):
         self.code = code
         self.message = message
 
-
-# -----------------------------------------------------------------------------
-# Montagem de mensagens
-# -----------------------------------------------------------------------------
-
 def new_msg_id() -> str:
-    """UUID v4 em texto (spec: Envelope comum, campo msg_id)."""
     return str(uuid.uuid4())
 
 
@@ -105,17 +65,7 @@ def now_iso() -> str:
 
 def build(msg_type: str, *, src: str | None = None, dst: str | None = None,
           msg_id: str | None = None, timestamp: bool = True, **fields) -> dict:
-    """Monta uma mensagem com o envelope comum (type, msg_id, src, dst, ttl, timestamp).
-
-    - src/dst ficam de fora quando vêm None (caso das mensagens de conexão);
-    - msg_id: passe o da requisição quando for resposta, senão é gerado um novo;
-    - o ttl é sempre 1;
-    - timestamp é opcional nas mensagens de jogo, mas a spec recomenda para os
-      logs, então colocamos por padrão.
-
-    Campos com nome reservado do Python (ex.: "from" no CHAT) entram assim:
-    build("CHAT", **{"from": quem}).
-    """
+    """Monta uma mensagem com o envelope comum (type, msg_id, src, dst, ttl, timestamp)."""
     msg: dict = {"type": msg_type, "msg_id": msg_id or new_msg_id()}
     if src is not None:
         msg["src"] = src
@@ -129,26 +79,12 @@ def build(msg_type: str, *, src: str | None = None, dst: str | None = None,
 
 
 def hello(msg_type: str, peer_id: str, msg_id: str | None = None) -> dict:
-    """HELLO (quem abre a conexão) ou HELLO_OK (quem aceita), com as NOSSAS features.
-
-    [REQUISITO] (spec: HELLO / HELLO_OK) não leva src/dst nem timestamp.
-    [DECISÃO 1] o HELLO_OK leva as features de quem responde, não uma cópia das
-    recebidas (o cliente de chat do semestre passado copiava as do outro lado).
-    """
+    """HELLO (quem abre a conexão) ou HELLO_OK (quem aceita), com as NOSSAS features."""
     return build(msg_type, msg_id=msg_id, timestamp=False, peer_id=peer_id,
                  version=PROTOCOL_VERSION, features=list(OUR_FEATURES))
 
-
-# -----------------------------------------------------------------------------
-# Enquadramento: dict <-> bytes de uma linha
-# -----------------------------------------------------------------------------
-
 def encode_line(msg: dict) -> bytes:
-    """Serializa em JSON numa linha só, terminada em "\\n".
-
-    [REQUISITO] (spec: Transporte e Codificação) um objeto por linha, UTF-8,
-    no máximo 32 KiB.
-    """
+    """Serializa em JSON numa linha só, terminada em "\\n"."""
     data = json.dumps(msg, ensure_ascii=False, separators=(",", ":")).encode("utf-8") + b"\n"
     if len(data) > MAX_LINE:
         raise ValueError(f"mensagem com {len(data)} bytes passa do limite de {MAX_LINE}")
@@ -156,12 +92,7 @@ def encode_line(msg: dict) -> bytes:
 
 
 def decode_line(raw: bytes) -> dict:
-    """Converte a linha recebida em dict.
-
-    [REQUISITO] (spec: Transporte e Codificação) linha que não é JSON válido é
-    respondida com ERROR bad_json e a conexão é fechada. Quem fecha é o
-    peer_connection.py; aqui só levantamos o erro.
-    """
+    """Converte a linha recebida em dict."""
     try:
         obj = json.loads(raw.decode("utf-8").strip())
     except (UnicodeDecodeError, ValueError) as exc:
@@ -170,13 +101,8 @@ def decode_line(raw: bytes) -> dict:
         raise ProtocolError(ERR_BAD_JSON, "a linha precisa ser um objeto JSON {...}")
     return obj
 
-
-# -----------------------------------------------------------------------------
-# Validação de campos por tipo
-# -----------------------------------------------------------------------------
-
 def _tem_tipo(valor, tipo: str) -> bool:
-    """Confere o tipo de um campo. Cuidado: em Python, True é int, então int não aceita bool."""
+    """Confere o tipo de um campo."""
     if tipo == "str":
         return isinstance(valor, str)
     if tipo == "int":
@@ -195,22 +121,11 @@ def _tem_tipo(valor, tipo: str) -> bool:
 
 
 def ttl_invalido(msg: dict) -> bool:
-    """[REQUISITO] (spec: Envelope comum) ttl presente e diferente de 1: a mensagem é descartada, sem resposta."""
     return "ttl" in msg and (msg["ttl"] != FIXED_TTL or isinstance(msg["ttl"], bool))
 
 
 def check_envelope(msg: dict) -> str | None:
-    """Confere os campos do envelope comum. Devolve a descrição do problema, ou None.
-
-    [REQUISITO] (spec: Envelope comum) msg_id e ttl são obrigatórios em toda
-    mensagem; src e dst, em todas menos HELLO, HELLO_OK, PING e PONG; PING e
-    PONG carregam timestamp. Campo obrigatório ausente ou com tipo errado leva
-    ERROR bad_request (quem responde é o message_router.py ou o handshake).
-    [DECISÃO 1] única tolerância: HELLO e HELLO_OK sem msg_id são aceitos. O
-    cliente de chat do professor (pyp2p-chat) manda o handshake assim, e o
-    cliente de referência do PyP2P-Forca pode ter herdado esse código; recusar
-    derrubaria a interoperabilidade (critério 7 da avaliação).
-    """
+    """Confere os campos do envelope comum. Devolve a descrição do problema, ou None."""
     tipo = msg.get("type")
     if "ttl" not in msg:
         return "campo obrigatório ausente: ttl"
@@ -233,11 +148,6 @@ def check_envelope(msg: dict) -> str | None:
         return "campo timestamp com tipo errado (esperado str)"
     return None
 
-
-# [REQUISITO] (spec: Protocolo Peer–Peer, tabelas de cada mensagem)
-# [DECISÃO 1] dos campos próprios de cada tipo, exigimos os que o programa usa
-# para processar a mensagem. Campo extra é ignorado. O envelope é conferido à
-# parte, à risca, em check_envelope().
 REQUIRED_FIELDS: dict[str, list[tuple[str, str]]] = {
     "HELLO": [("peer_id", "str")],
     "HELLO_OK": [("peer_id", "str")],
@@ -294,21 +204,12 @@ def features_of(msg: dict) -> set[str]:
 
 
 def is_peer_id(texto: object) -> bool:
-    """peer_id tem o formato name@namespace (spec: Identidade e Escopo)."""
+    """peer_id tem o formato name@namespace."""
     if not isinstance(texto, str) or texto.count("@") != 1:
         return False
     nome, namespace = texto.split("@")
     return 1 <= len(nome) <= 64 and 1 <= len(namespace) <= 64
 
-
-# -----------------------------------------------------------------------------
-# Texto que vem de outro peer
-# -----------------------------------------------------------------------------
-
-# [BÔNUS] + [ROBUSTEZ] texto de chat (ou nome de peer) vindo de outra máquina pode
-# trazer sequências ANSI (ESC [ ... m) que mudam cor, apagam a tela ou movem o
-# cursor no terminal de quem lê. Tiramos isso e qualquer caractere de controle
-# antes de mostrar.
 _ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b[@-Z\\-_]")
 CHAT_MAX_LEN = 300
 

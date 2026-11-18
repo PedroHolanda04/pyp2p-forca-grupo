@@ -1,34 +1,13 @@
 # =============================================================================
 # PyP2P-Forca - Jogo da Forca P2P
 # Redes de Computadores - UnB - 2026/2 - Prof. Marcos F. Caetano
-# >>> EQUIPE (preenchido por scripts/preencher_equipe.py a partir de equipe.json)
 # Grupo: 6
 # Integrantes:
 #   Artur Kohara Guerra - matrícula 231025181
 #   Bernardo Gomes Rodrigues - matrícula 231034190
 #   Pedro do Nascimento Holanda - matrícula 232005998
-# <<< EQUIPE
 # =============================================================================
-"""
-main.py: ponto de entrada do programa.
 
-O que faz:
-    1. lê os argumentos de linha de comando;
-    2. carrega o config.json e aplica por cima o que veio na linha de comando;
-    3. valida a configuração;
-    4. configura o log (tela e arquivo);
-    5. cria o P2PForcaApp (p2p_client.py) e roda até o /quit.
-
-Como rodar (na raiz do projeto):
-    python3 src/main.py --name bob --listen-port 8082
-    python3 src/main.py --name carol --listen-port 8083 --log-file carol.log
-
-Onde entra no fluxo:
-    É o primeiro a rodar. Depois disso quem manda é o p2p_client.py.
-
-Categoria predominante: [REQUISITO] (spec: Arquivo de configuração; Observabilidade e Logs;
-Arquitetura de Módulos, linha do main.py)
-"""
 from __future__ import annotations
 
 import argparse
@@ -38,23 +17,15 @@ import logging
 import os
 import sys
 
-# [ROBUSTEZ] Com Python antigo, o programa para aqui e diz o motivo. Sem isto o
-# erro só apareceria no meio da execução, sem explicar a causa. O caso real é o
-# WSL antigo com Ubuntu 20.04, que traz o Python 3.8.
 if sys.version_info < (3, 10):
     sys.exit("PyP2P-Forca precisa do Python 3.10 ou mais novo, e este é o " + sys.version.split()[0]
              + ". O Ubuntu 22.04 ou mais novo já traz um que serve.")
 
-import visual  # noqa: E402  (depois da checagem de versão, de propósito)
+import visual
 
 RAIZ =os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CONFIG_PADRAO = os.path.join(RAIZ, "config.json")
 
-# -----------------------------------------------------------------------------
-# Configuração
-# -----------------------------------------------------------------------------
-
-# [REQUISITO] (spec: Arquivo de configuração) chaves e valores padrão da spec.
 SPEC_DEFAULTS = {
     "rdv_host": "pyp2p.mfcaetano.cc",
     "rdv_port": 8080,
@@ -77,24 +48,23 @@ SPEC_DEFAULTS = {
 
 # Chaves que não estão na spec. Cada uma diz a sua categoria.
 EXTRA_DEFAULTS = {
-    "log_level": "INFO",            # nível do log na tela (o arquivo é sempre DEBUG)
-    "bind_ip": None,                # [FLAVOUR]/[TESTE] IP local fixo para escutar e para sair
-    "connect_timeout": 5,           # [ROBUSTEZ] tempo máximo para abrir uma conexão TCP
-    "dial_stagger": 1.5,            # [ROBUSTEZ] espera do peer de id maior antes de discar o menor
-    "rdv_max_per_minute": 40,       # [ROBUSTEZ] limitador local, abaixo dos 50/min do servidor
-    "lan_discovery": True,          # [FLAVOUR] "Abrir para LAN" por multicast
-    "lan_group": "224.0.2.60",      # [FLAVOUR] mesmo grupo multicast do Minecraft
-    "lan_port": 4445,               # [FLAVOUR] mesma porta do Minecraft
-    "lan_interval": 1.5,            # [FLAVOUR] o Minecraft anuncia a cada 1,5 s
-    "lan_interface": None,          # [FLAVOUR] IP da interface do anúncio (ex.: a do ZeroTier)
-    "color": True,                  # [FLAVOUR] cores no terminal
-    "finished_linger": 60,          # [TESTE] tempo em FINISHED antes de voltar a IDLE (spec: 60 s)
+    "log_level": "INFO",
+    "bind_ip": None,
+    "connect_timeout": 5,
+    "dial_stagger": 1.5,
+    "rdv_max_per_minute": 40,
+    "lan_discovery": True,
+    "lan_group": "224.0.2.60",
+    "lan_port": 4445,
+    "lan_interval": 1.5,
+    "lan_interface": None,
+    "color": True,
+    "finished_linger": 60,
 }
 
 DEFAULTS = {**SPEC_DEFAULTS, **EXTRA_DEFAULTS}
 
-# Opções de linha de comando: uma por chave do config (spec: "Todos podem ser
-# sobrescritos por linha de comando"). Cada item: (chave, tipo, ajuda).
+# Opções de linha de comando: uma por chave do config.
 OPCOES = [
     ("rdv_host", str, "endereço do servidor Rendezvous"),
     ("rdv_port", int, "porta TCP do Rendezvous"),
@@ -184,7 +154,7 @@ def validate(cfg: dict) -> list[str]:
     erros = []
     for chave in ("name", "namespace"):
         valor = cfg.get(chave)
-        # mesmos limites do servidor Rendezvous (spec: REGISTER, 1 a 64 caracteres)
+        # mesmos limites do servidor Rendezvous
         if not isinstance(valor, str) or not 1 <= len(valor) <= 64:
             erros.append(f"{chave} precisa ter de 1 a 64 caracteres")
         elif "@" in valor or "/" in valor or valor != valor.strip():
@@ -222,18 +192,8 @@ def _inteiro_entre(valor, minimo: int, maximo: int) -> bool:
 def _numero_positivo(valor) -> bool:
     return isinstance(valor, (int, float)) and not isinstance(valor, bool) and valor > 0
 
-
-# -----------------------------------------------------------------------------
-# Log
-# -----------------------------------------------------------------------------
-
 class ConsoleFilter(logging.Filter):
-    """Decide o que aparece na tela.
-
-    [REQUISITO] (spec: Observabilidade e Logs) na tela: mensagens [CLI], [Game]
-    e INFO; no arquivo: tudo. O /log muda só o nível da tela; [CLI], [Game] e
-    [Chat] aparecem sempre, senão o próprio jogo sumiria da tela.
-    """
+    """Decide o que aparece na tela."""
 
     SEMPRE = {"CLI", "Game", "Chat"}
 
@@ -260,11 +220,7 @@ class ConsoleFormatter(logging.Formatter):
 
 
 def setup_logging(cfg: dict) -> ConsoleFilter:
-    """Tela com o nível escolhido; arquivo (se houver) sempre em DEBUG e sem cor.
-
-    [REQUISITO] (spec: Observabilidade e Logs) todo evento tem timestamp, nível
-    e módulo de origem; no arquivo vai inclusive o JSON bruto de cada mensagem.
-    """
+    """Tela com o nível escolhido; arquivo (se houver) sempre em DEBUG e sem cor."""
     raiz = logging.getLogger()
     for handler in list(raiz.handlers):
         raiz.removeHandler(handler)
@@ -292,11 +248,6 @@ def setup_logging(cfg: dict) -> ConsoleFilter:
             "%(asctime)s.%(msecs)03d %(levelname)s [%(name)s] %(message)s", datefmt="%Y-%m-%d %H:%M:%S"))
         raiz.addHandler(arquivo)
     return filtro
-
-
-# -----------------------------------------------------------------------------
-# Início
-# -----------------------------------------------------------------------------
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
