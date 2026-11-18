@@ -46,7 +46,7 @@ SPEC_DEFAULTS = {
     "log_file": None,
 }
 
-# Chaves que não estão na spec. Cada uma diz a sua categoria.
+# Opções extras do nosso projeto, agrupadas por finalidade.
 EXTRA_DEFAULTS = {
     "log_level": "INFO",
     "bind_ip": None,
@@ -84,15 +84,15 @@ OPCOES = [
     ("words_file", str, "arquivo de palavras para o /create --random"),
     ("log_file", str, "arquivo de log (recebe tudo, inclusive DEBUG com o JSON bruto)"),
     ("log_level", str, "nível do log na tela: DEBUG, INFO, WARNING ou ERROR"),
-    ("bind_ip", str, "[FLAVOUR/TESTE] IP local para escutar e para abrir conexões"),
-    ("connect_timeout", float, "[ROBUSTEZ] timeout para abrir conexão TCP"),
-    ("dial_stagger", float, "[ROBUSTEZ] espera antes de discar um peer de id menor"),
-    ("rdv_max_per_minute", int, "[ROBUSTEZ] limite local de requisições ao Rendezvous"),
-    ("lan_group", str, "[FLAVOUR] grupo multicast do 'Abrir para LAN'"),
-    ("lan_port", int, "[FLAVOUR] porta UDP do 'Abrir para LAN'"),
-    ("lan_interval", float, "[FLAVOUR] intervalo dos anúncios na LAN"),
-    ("lan_interface", str, "[FLAVOUR] IP da interface para o multicast"),
-    ("finished_linger", float, "[TESTE] segundos em FINISHED antes de voltar a IDLE"),
+    ("bind_ip", str, "IP local para escutar e para abrir conexões"),
+    ("connect_timeout", float, "timeout para abrir conexão TCP"),
+    ("dial_stagger", float, "espera antes de discar um peer de id menor"),
+    ("rdv_max_per_minute", int, "limite local de requisições ao Rendezvous"),
+    ("lan_group", str, "grupo multicast do 'Abrir para LAN'"),
+    ("lan_port", int, "porta UDP do 'Abrir para LAN'"),
+    ("lan_interval", float, "intervalo dos anúncios na LAN"),
+    ("lan_interface", str, "IP da interface para o multicast"),
+    ("finished_linger", float, "segundos em FINISHED antes de voltar a IDLE"),
 ]
 
 
@@ -109,9 +109,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     for chave, tipo, ajuda in OPCOES:
         parser.add_argument("--" + chave.replace("_", "-"), dest=chave, type=tipo, default=None, help=ajuda)
     parser.add_argument("--no-lan", dest="lan_discovery", action="store_false", default=None,
-                        help="[FLAVOUR] desliga o 'Abrir para LAN' (multicast)")
+                        help="desliga o 'Abrir para LAN' (multicast)")
     parser.add_argument("--no-color", dest="color", action="store_false", default=None,
-                        help="[FLAVOUR] desliga as cores")
+                        help="desliga as cores")
     return parser.parse_args(argv)
 
 
@@ -130,6 +130,7 @@ def build_config(args: argparse.Namespace) -> dict:
         desconhecidas = sorted(set(do_arquivo) - set(DEFAULTS))
         if desconhecidas:
             print("Aviso: chaves desconhecidas no config ignoradas: " + ", ".join(desconhecidas), file=sys.stderr)
+        # o arquivo vale mais que os padrões; chaves desconhecidas são ignoradas
         cfg.update({k: v for k, v in do_arquivo.items() if k in DEFAULTS})
     elif args.config:
         raise ConfigError(f"arquivo de configuração não encontrado: {caminho}")
@@ -202,6 +203,7 @@ class ConsoleFilter(logging.Filter):
         self.level = level
 
     def filter(self, record: logging.LogRecord) -> bool:
+        """Mensagens do jogo e do chat aparecem sempre; as demais seguem o nível escolhido"""
         return record.name in self.SEMPRE or record.levelno >= self.level
 
 

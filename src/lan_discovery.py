@@ -27,7 +27,9 @@ VALIDADE = 10.0   # segundos que um anúncio continua valendo
 
 
 def build_announcement(peer_id: str, porta: int, status: str) -> bytes:
-    """Monta o anúncio: [MOTD]texto[/MOTD][AD]porta[/AD]."""
+    """Monta o anúncio: [MOTD]texto[/MOTD][AD]porta[/AD].
+    O MOTD é o que o Minecraft mostra; o AD guarda a porta TCP do nosso peer.
+    """
     return f"[MOTD]{PREFIXO}{peer_id} | {status}[/MOTD][AD]{porta}[/AD]".encode("utf-8")
 
 
@@ -152,6 +154,7 @@ class LanDiscovery:
 
     def fresh(self, peer_id: str, max_age: float = VALIDADE) -> tuple[str, int] | None:
         """Endereço da LAN de um peer, se ele anunciou há pouco tempo."""
+        # anúncio velho não serve: o peer pode ter mudado de IP ou de porta
         visto = self.peers.get(peer_id)
         if visto is None or time.monotonic() - visto[2] > max_age:
             return None

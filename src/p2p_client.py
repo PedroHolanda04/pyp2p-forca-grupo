@@ -94,6 +94,7 @@ class P2PForcaApp:
         loop = asyncio.get_running_loop()
         self._instalar_sinais(loop)
         try:
+            # escuta antes de registrar: assim já estamos prontos para receber conexões
             await self.server.start()
         except OSError as exc:
             log.error("Não consegui escutar na porta %s: %s", self.cfg["listen_port"], exc)
@@ -203,6 +204,7 @@ class P2PForcaApp:
             peers = await self.rdv.discover(self.cfg["namespace"])
         except RdvError as exc:
             if exc.message == "peer_not_registered":
+                # o servidor esqueceu nosso registro: volta a registrar antes de tentar de novo
                 rdv_log.warning("DISCOVER: peer_not_registered; registrando de novo")
                 await self._registrar()
             else:
@@ -219,6 +221,7 @@ class P2PForcaApp:
                 rdv_log.warning("%s aparece em mais de um registro no Rendezvous (IP mudou ou nome repetido); "
                                 "usando o mais recente", pid)
         if resultado.self_record is None:
+            # sem o nosso registro no DISCOVER os outros não conseguem nos encontrar
             rdv_log.warning("Meu registro não está no DISCOVER (expirou ou foi apagado); registrando de novo")
             await self._registrar()
         elif resultado.self_record["port"] != self.server.port:
@@ -237,6 +240,7 @@ class P2PForcaApp:
 
     async def _loop_refresh(self) -> None:
         while not self._parar.is_set():
+            # renova pela metade do TTL para o registro nunca expirar no servidor
             espera = max((self.registered_ttl or self.cfg["register_ttl"]) / 2, 1)
             if await self._dormir(espera):
                 return
@@ -277,6 +281,7 @@ class P2PForcaApp:
             if achado is not None:
                 lista.append((achado[0], achado[1], "lan"))
         if self.public_ip and rec.ip == self.public_ip and not _eh_loopback(rec.ip):
+            # se estamos atrás de NAT, o IP público pode não funcionar de dentro da rede
             lista.append(("127.0.0.1", rec.port, "loopback"))
         lista.append((rec.ip, rec.port, "rdv"))
         vistos, unicos = set(), []
@@ -294,6 +299,7 @@ class P2PForcaApp:
     def _peer_caiu(self, peer_id: str, conn, motivo: str) -> None:
         """A última conexão com o peer caiu (STALE, socket fechado ou BYE)."""
         rec = self.table.get(peer_id)
+        # saída combinada (BYE shutdown) ou peer sumido do RDV: não vale tentar reconectar
         de_vez = peer_id in self._saiu_de_vez or (rec is not None and rec.state == GONE)
         self.table.mark_disconnected(peer_id, motivo, graceful=de_vez)
         self.host.on_peer_down(peer_id, motivo)
@@ -321,7 +327,7 @@ class P2PForcaApp:
             self.router.send_error(conn, msg, ERR_INVALID_STATE, "CHAT fora de uma partida em comum")
 
     async def shutdown(self) -> None:
-        """/quit: encerra na ordem da spec."""
+        """/quit: avisa o jogo, fecha as conexões e só depois sai do Rendezvous."""
         if self._encerrando:
             return
         self._encerrando = True
@@ -427,6 +433,7 @@ class P2PForcaApp:
         quantos = 0
         for rec in self.table.records():
             if rec.state in ("DISCOVERED", "STALE") or (rec.state == GONE and rec.in_rdv):
+                # /reconnect zera o backoff: o usuário pediu para tentar de novo agora
                 rec.state = "DISCOVERED" if rec.state == GONE else rec.state
                 rec.attempts = 0
                 rec.next_attempt_at = agora

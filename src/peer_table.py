@@ -79,6 +79,7 @@ class PeerTable:
         return [self._peers[k] for k in sorted(self._peers)]
 
     def backoff(self, falhas: int) -> float:
+        # dobra o tempo de espera a cada falha, até um teto
         return min(self.base_backoff * (2 ** max(falhas, 0)), self.max_backoff)
 
     def due_for_dial(self) -> list[PeerRecord]:
@@ -130,10 +131,12 @@ class PeerTable:
             if rec is None:
                 rec = PeerRecord(pid, e["name"], e["namespace"])
                 self._peers[pid] = rec
+                # se os dois discam juntos, só um espera um pouco: evita conexão duplicada
                 rec.next_attempt_at = agora + (self.dial_stagger if self.my_id > pid else 0.0)
                 resultado.new.append(pid)
             elif rec.state == GONE:
                 mudou_endereco = (rec.ip, rec.port) != (e["ip"], e["port"])
+                # expires_in é inteiro: precisa de folga para não confundir ruído com novo REGISTER
                 renovou = rec.registered_at is not None and registrado_em > rec.registered_at + RENOVACAO_MINIMA
                 if mudou_endereco or renovou or not rec.in_rdv:
                     rec.state = DISCOVERED
@@ -146,6 +149,7 @@ class PeerTable:
             rec.in_rdv = True
 
         for pid, rec in self._peers.items():
+            # sumiu do DISCOVER: deixa de ser candidato a discagem, mas pode continuar conectado
             if pid not in melhores and (rec.in_rdv or rec.state == CONNECTED):
                 rec.in_rdv = False
                 resultado.absent.append(pid)
@@ -171,6 +175,7 @@ class PeerTable:
         rec.attempts += 1
         rec.last_error = kind
         if rec.attempts >= self.max_attempts:
+            # desiste por enquanto; só tenta de novo se o peer reaparecer no Rendezvous
             rec.state = GONE
             rec.gone_reason = f"{rec.attempts} tentativas sem sucesso ({kind})"
             log.info("%s GONE: %s; só tentamos de novo se ele reaparecer no Rendezvous", peer_id, rec.gone_reason)

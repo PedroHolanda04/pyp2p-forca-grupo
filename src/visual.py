@@ -52,7 +52,7 @@ def legend() -> str:
     """Legenda das bolinhas, com a observação sobre a azul do Hamachi."""
     return ("legenda: " + dot("CONNECTED") + " conectado  " + dot("CONNECTING") + " conectando  "
             + dot("DISCOVERED") + " descoberto  " + dot("STALE") + " caiu (STALE)  "
-            + dot("GONE") + " fora (GONE)  | a bolinha azul do Hamachi (relay) não existe aqui: a spec não tem relay")
+            + dot("GONE") + " fora (GONE)  | não há bolinha azul de relay: as conexões são diretas")
 
 _CORTES_MS = [(150, 5), (300, 4), (600, 3), (1000, 2)]
 

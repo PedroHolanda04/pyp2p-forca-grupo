@@ -61,11 +61,12 @@ class RendezvousClient:
         while self._enviadas and self._enviadas[0] < agora - 60:
             self._enviadas.popleft()
         if essencial:
-            return
+            return   # UNREGISTER pode sair mesmo estourando a cota
         if agora < self.blocked_until:
             falta = int(self.blocked_until - agora) + 1
             raise RdvError(f"IP bloqueado pelo Rendezvous por excesso de requisições; libera em ~{falta} s")
         if len(self._enviadas) >= self.max_per_minute:
+            # cota local menor que a do servidor (50/min) para não chegar perto do bloqueio
             raise RdvError(f"limite local de {self.max_per_minute} requisições/min atingido; tente daqui a pouco")
 
     async def _request(self, payload: dict, *, essencial: bool = False) -> dict:
@@ -101,6 +102,7 @@ class RendezvousClient:
         resposta_bruta = first_line(dados)
         log.debug("← %s:%d %s", self.host, self.port, resposta_bruta.decode("utf-8", errors="replace"))
         if not resposta_bruta:
+            # servidor fechou sem responder: é o sinal dele de bloqueio por taxa
             self.blocked_until = self._clock() + 60
             raise RdvError("resposta vazia: o servidor fechou sem responder (provável bloqueio por "
                            "limite de taxa, 50 req/min por IP)")
@@ -134,6 +136,7 @@ class RendezvousClient:
         return dados
 
     async def register(self, namespace: str, name: str, port: int, ttl: int) -> dict:
+        # o IP devolvido é o que o servidor viu; é esse que os outros vão discar
         resposta = await self._request({"type": "REGISTER", "namespace": namespace, "name": name,
                                          "port": port, "ttl": ttl})
         if not isinstance(resposta.get("ip"), str):

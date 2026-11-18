@@ -334,7 +334,7 @@ class PeerServer:
         """ERROR antes do handshake (ainda não existe PeerConnection) e fecha."""
         extra = {}
         if isinstance(msg, dict) and isinstance(msg.get("msg_id"), str):
-            extra["ref_msg_id"] = msg["msg_id"]   # só quando dá para identificar (spec: ERROR)
+            extra["ref_msg_id"] = msg["msg_id"]   # só quando dá para identificar a mensagem original
         if dst is None and isinstance(msg, dict) and is_peer_id(msg.get("peer_id")):
             dst = msg["peer_id"]
         erro = build("ERROR", src=self.my_id, dst=dst, code=codigo, message=texto, **extra)
@@ -355,6 +355,7 @@ class PeerServer:
         self._discando.add(peer_id)
         ultimo_erro: object = "nenhum endereço para tentar"
         try:
+            # tenta os endereços na ordem (Rendezvous, LAN...); o primeiro que responder fica
             for ip, porta, via in candidatos:
                 existente = self.get(peer_id)
                 if existente is not None:
@@ -443,6 +444,7 @@ class PeerServer:
             antiga.close("substituída por conexão nova do mesmo lado", flush=False)
             return
 
+        # desempate: fica a conexão aberta pelo peer de menor peer_id
         abridor_que_fica = min(self.my_id, pid)
         if conn.opened_by == abridor_que_fica:
             log.info("Duplicate connection with %s — keeping %s (lower peer_id)", pid, conn.direction)
@@ -462,6 +464,8 @@ class PeerServer:
             self.on_peer_up(conn.peer_id, conn)
 
     async def _provar_antiga(self, antiga, nova) -> None:
+        # os dois lados escolhem a mesma conexão pelo peer_id; se a antiga estiver
+        # travada, um PING curto decide se ela ainda serve
         viva = await self.probe(antiga, PROBE_TIMEOUT) if self.probe is not None else True
         if nova.closed:
             return

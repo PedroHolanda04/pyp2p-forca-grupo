@@ -89,6 +89,7 @@ class CLI:
                 self._entregar(loop, linha.decode("utf-8", errors="replace"))
 
     def _entregar(self, loop: asyncio.AbstractEventLoop, linha: str | None) -> None:
+        """A fila pertence ao asyncio: a thread do teclado só pode avisar o laço por aqui"""
         try:
             loop.call_soon_threadsafe(self._fila.put_nowait, linha)
         except RuntimeError:

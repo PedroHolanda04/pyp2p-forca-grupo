@@ -81,7 +81,7 @@ class GameHost:
         return "sem partida"
 
     def _game_summary(self) -> dict:
-        """Uma entrada do GAME_LIST_OK (spec: GAME_LIST / GAME_LIST_OK)."""
+        """Uma entrada da lista enviada no GAME_LIST_OK."""
         jogadores = list(self.game.turns.players) if self.game is not None else list(self.players)
         return {"game_id": self.game_id, "host": self.my_id, "status": self.status, "players": jogadores,
                 "max_players": self.max_players, "lives": self.lives_initial, "word_length": len(self.word or "")}
@@ -92,7 +92,7 @@ class GameHost:
             return False, "você já hospeda uma partida (use /cancel antes)"
         if self.status == FINISHED:
             falta = max(1, int(self._finished_ate - time.monotonic() + 0.999))
-            return False, (f"a partida anterior ainda fica {falta} s em FINISHED, como a spec manda; "
+            return False, (f"a partida anterior ainda fica {falta} s em FINISHED; "
                            "espere para criar outra")
         palavra = normalize(palavra_bruta)
         if not is_valid_word(palavra):
@@ -196,11 +196,12 @@ class GameHost:
             recusar("game_running")
             return
         if quem in jogo.turns.players:
+            # ainda estava no rodízio: só precisa receber o estado atual de volta
             aceitar(list(jogo.turns.players), True)
             conn.send(self._state_msg(quem))
             log.info("%s rejoined (ainda estava no rodízio)", quem)
             return
-        jogo.readd_player(quem)
+        jogo.readd_player(quem)   # quem volta entra no fim da fila de turnos
         aceitar(list(jogo.turns.players), True)
         log.info("%s rejoined — back at the end of the turn order", quem)
         game_log.info("%s voltou para o jogo", quem)
@@ -291,7 +292,7 @@ class GameHost:
         conn.send(build("GUESS_RESULT", src=self.my_id, dst=conn.peer_id, msg_id=msg.get("msg_id"), **campos))
 
     def _state_msg(self, destino: str) -> dict:
-        """STATE autoritativo (spec: STATE)."""
+        """STATE com o estado atual da partida, enviado pelo host."""
         jogo = self.game
         return build("STATE", src=self.my_id, dst=destino, game_id=self.game_id, seq=self.seq, masked=jogo.masked,
                      wrong_letters=list(jogo.wrong_letters), lives=jogo.lives, turn=jogo.turns.current,
@@ -305,6 +306,7 @@ class GameHost:
             self._iniciar_timer_do_turno(turno)
         for jogador in list(self.game.turns.players):
             if conexao_de is not None and jogador == conexao_de[0]:
+                # quem acabou de voltar usa a conexão do JOIN, ainda não está no net
                 conexao_de[1].send(self._state_msg(jogador))
             else:
                 self.net.send_to(jogador, self._state_msg(jogador))
@@ -316,12 +318,13 @@ class GameHost:
         if turno is None:
             return
         self._turn_gen += 1
-        geracao = self._turn_gen
+        geracao = self._turn_gen   # número deste timer: os antigos deixam de valer
         self.turn_started_at = time.monotonic()
         self._turn_handle = asyncio.get_running_loop().call_later(self.turn_timeout, self._timeout_do_turno, geracao)
         log.info("Turn: %s (timeout %d s)", turno, self.turn_timeout)
 
     def _timeout_do_turno(self, geracao: int) -> None:
+        """Timer de um turno que já acabou (ou de uma partida encerrada): ignora"""
         if geracao != self._turn_gen or self.status != RUNNING or self.game is None:
             return
         quem = self.game.skip_turn_by_timeout()
@@ -431,7 +434,7 @@ class GameHost:
                             **{"from": autor}))
 
     def status_lines(self) -> list[str]:
-        """Linhas do /status visto pelo host (formato mínimo da spec, seção Interface)."""
+        """Linhas do /status visto pelo host."""
         if self.status == IDLE:
             return []
         linhas = [f"{self.game_id}  (host: {self.my_id})  status: {self.status}"]

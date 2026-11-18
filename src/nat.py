@@ -63,6 +63,7 @@ def overlay_name(ip: str | None) -> str | None:
 
 def classify(local_ip: str | None, public_ip: str | None, listen_port: int) -> NatVerdict:
     """Compara o IP local com o IP público visto pelo Rendezvous."""
+    # a ordem importa: primeiro os casos especiais, só depois a comparação de IPs
     if not public_ip:
         return NatVerdict("desconhecido", "ainda sem registro no Rendezvous", "")
     try:
@@ -101,7 +102,7 @@ def classify(local_ip: str | None, public_ip: str | None, listen_port: int) -> N
 
 
 def classify_dial_error(erro: object) -> tuple[str, str]:
-    """Traduz a falha de uma discagem em (tipo, explicação).    """
+    """Traduz o erro da discagem em um tipo curto e uma explicação."""
     if isinstance(erro, ConnectionRefusedError):
         return "refused", ("RST: a máquina respondeu, mas ninguém escuta nessa porta "
                            "(o 'Connection refused' do Minecraft)")

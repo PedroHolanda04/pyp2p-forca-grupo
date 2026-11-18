@@ -28,7 +28,7 @@ PLAYING = "PLAYING"
 
 REJOIN_JANELA = 120.0   # segundos em que ainda tentamos voltar sozinhos depois de perder o host
 
-# Explicação em português de cada motivo de recusa (spec: JOIN_ERR e GUESS_RESULT)
+# Explicação de cada motivo de recusa enviado pelo host
 MOTIVOS = {
     "unknown_game": "essa partida não existe mais",
     "game_full": "a partida está cheia",
@@ -99,7 +99,7 @@ class GamePlayer:
         if self.is_hosting is not None and self.is_hosting():
             return False, "você está hospedando uma partida; um peer participa de uma partida por vez"
         if host_id == self.my_id:
-            return False, "o host não entra na própria partida (spec: Regras do jogo, item 1)"
+            return False, "o host não entra na própria partida"
         conn = self.net.get(host_id)
         if conn is None:
             return False, f"sem conexão com {host_id} (confira /peers e /conn)"
@@ -133,10 +133,8 @@ class GamePlayer:
             return self.state != IDLE and self.host_id == conn.peer_id and self.game_id == game_id
 
         def ao_chegar(resposta: dict) -> None:
-            # Roda no instante em que a resposta chega, ANTES da próxima mensagem da
-            # conexão. No rejoin o host manda o STATE logo atrás do JOIN_OK; se a
-            # mudança para JOINED esperasse o await terminar, esse STATE seria
-            # descartado.
+            """Roda antes da próxima mensagem da conexão: no rejoin o STATE vem
+            logo atrás do JOIN_OK e seria descartado se esperássemos o await"""
             if resposta["type"] == "JOIN_OK":
                 if self.state == IDLE:
                     self._entrar(conn.peer_id, resposta, memoria)
@@ -253,9 +251,11 @@ class GamePlayer:
             self._fora_de_contexto(conn, msg)
             return
         seq = msg["seq"]
+        # STATE repetido ou atrasado: o host já enviou uma versão mais nova
         if seq <= self.last_seq:
             log.debug("STATE seq=%d ignored (already at seq=%d)", seq, self.last_seq)
             return
+        # detecta uma jogada nova para não repetir a mensagem "sua vez" todo STATE
         novo_lance = msg.get("last_guess") != self.last_guess or msg.get("turn") != self.turn
         self.last_seq = seq
         self.masked = msg["masked"]
@@ -296,6 +296,7 @@ class GamePlayer:
             if self.word_hash:
                 log.warning("GAME_OVER sem o campo word: não deu para conferir o word_hash do GAME_START")
         elif self.word_hash:
+            # confere se a palavra revelada bate com o hash recebido no GAME_START
             if word_hash(palavra) == self.word_hash:
                 conferencia = "hash OK"
             else:
@@ -349,6 +350,7 @@ class GamePlayer:
         memoria = self.rejoin_memory
         if memoria is None or peer_id != memoria["host"] or self.state != IDLE:
             return
+        # só volta sozinho por pouco tempo, e nunca se já estiver hospedando outra partida
         if time.monotonic() > memoria["until"] or (self.is_hosting is not None and self.is_hosting()):
             self.rejoin_memory = None
             return
@@ -400,7 +402,7 @@ class GamePlayer:
         return True, ""
 
     def status_lines(self) -> list[str]:
-        """Linhas do /status visto pelo jogador (formato mínimo da spec, seção Interface)."""
+        """Linhas do /status visto pelo jogador."""
         if self.state == IDLE:
             return []
         if self.state == JOINED:

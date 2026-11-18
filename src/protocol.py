@@ -36,7 +36,7 @@ CONNECTION_TYPES = {"HELLO", "HELLO_OK", "PING", "PONG"}
 SESSION_TYPES = CONNECTION_TYPES | {"BYE", "BYE_OK", "ERROR"}
 LOBBY_TYPES = {"GAME_LIST", "GAME_LIST_OK", "JOIN", "JOIN_OK", "JOIN_ERR", "LEAVE", "LEAVE_OK"}
 GAME_TYPES = {"GAME_START", "STATE", "GUESS", "GUESS_RESULT", "GAME_OVER"}
-CHAT_TYPES = {"CHAT"}  # [BÔNUS]
+CHAT_TYPES = {"CHAT"}  # chat dentro da partida
 KNOWN_TYPES = SESSION_TYPES | LOBBY_TYPES | GAME_TYPES | CHAT_TYPES
 
 # Respostas: repetem o msg_id da mensagem que respondem.
@@ -121,6 +121,7 @@ def _tem_tipo(valor, tipo: str) -> bool:
 
 
 def ttl_invalido(msg: dict) -> bool:
+    # ttl diferente de 1 quer dizer que alguém tentou encaminhar; não aceitamos relay
     return "ttl" in msg and (msg["ttl"] != FIXED_TTL or isinstance(msg["ttl"], bool))
 
 
@@ -135,8 +136,10 @@ def check_envelope(msg: dict) -> str | None:
         if not _tem_tipo(msg["msg_id"], "str") or not msg["msg_id"]:
             return "campo msg_id com tipo errado (esperado str)"
     elif tipo not in ("HELLO", "HELLO_OK"):
+        # HELLO/HELLO_OK abrem a conversa e não precisam de msg_id
         return "campo obrigatório ausente: msg_id"
     if tipo in ("PING", "PONG") and "timestamp" not in msg:
+        # PING/PONG precisam do instante para medir o RTT
         return "campo obrigatório ausente: timestamp"
     if tipo not in CONNECTION_TYPES:
         for campo in ("src", "dst"):

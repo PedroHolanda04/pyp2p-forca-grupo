@@ -42,6 +42,7 @@ class KeepAlive:
             if agora < conn.next_ping_at:
                 continue
             if conn.unanswered_pings >= self.miss_limit:
+                # vários PINGs seguidos sem resposta: a conexão provavelmente morreu
                 log.warning("%s missed %d PINGs — marking STALE", conn.peer_id, conn.unanswered_pings)
                 self.on_stale(conn)
                 continue
@@ -59,6 +60,7 @@ class KeepAlive:
         return ping["msg_id"]
 
     def on_ping(self, conn, msg: dict) -> None:
+        """Devolve o mesmo timestamp para o outro peer medir o RTT dele"""
         pong = build("PONG", msg_id=msg.get("msg_id") if isinstance(msg.get("msg_id"), str) else None,
                      timestamp=False)
         pong["timestamp"] = msg.get("timestamp") if isinstance(msg.get("timestamp"), str) else now_iso()
@@ -79,6 +81,7 @@ class KeepAlive:
             futuro.set_result(True)
 
     async def probe(self, conn, timeout: float) -> bool:
+        """Manda um PING e espera o PONG; serve para desempatar conexões duplicadas."""
         if conn.closed:
             return False
         msg_id = self._mandar_ping(conn, self._clock())

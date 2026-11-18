@@ -32,6 +32,7 @@ def is_valid_word(palavra: str) -> bool:
 
 
 def word_hash(palavra: str) -> str:
+    """O host manda esse hash no GAME_START para provar a palavra sem revelá-la"""
     return hashlib.sha256(palavra.encode("utf-8")).hexdigest()
 
 
@@ -79,6 +80,7 @@ class TurnOrder:
         if player not in self.players:
             return False
         posicao = self.players.index(player)
+        # ajusta o índice para ele continuar apontando para o mesmo jogador
         self.players.pop(posicao)
         if not self.players:
             self.index = 0
@@ -98,7 +100,7 @@ class TurnOrder:
 class GuessOutcome:
     """Resultado de um palpite, do jeito que o host precisa para responder."""
     accepted: bool
-    reason: str | None = None   # motivo da recusa (spec: GUESS_RESULT, campo reason)
+    reason: str | None = None   # motivo da recusa, quando a jogada não foi aceita
     correct: bool | None = None
     finished: bool = False
     result: str | None = None   # "WON" ou "LOST" quando a jogada encerra a partida
@@ -127,7 +129,7 @@ class HangmanGame:
 
     @property
     def masked(self) -> str:
-        """Palavra mascarada: letra revelada em minúscula, "_" no resto (spec: STATE)."""
+        """Palavra mascarada: letra revelada em minúscula, "_" no resto."""
         return "".join(ch if mostrada else "_" for ch, mostrada in zip(self.word, self._revealed))
 
     @property

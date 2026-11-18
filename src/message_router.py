@@ -45,6 +45,7 @@ class MessageRouter:
         msg["type"] = tipo
 
         if ttl_invalido(msg):
+            # ttl sempre 1: valor diferente indica tentativa de encaminhamento
             log.debug("Descartada (ttl=%r) de %s: %s", msg.get("ttl"), conn.peer_id, tipo)
             return
 
@@ -137,6 +138,7 @@ class MessageRouter:
         if pendente is None:
             return False
         futuro, esperados, conn_pedido, ao_chegar = pendente
+        # só serve se o msg_id bater e a resposta vier da mesma conexão do pedido
         if msg["type"] not in esperados or conn_pedido.peer_id != conn.peer_id:
             return False
         if futuro.done():
@@ -152,6 +154,7 @@ class MessageRouter:
     def _resposta_sem_dono(self, conn, msg: dict) -> None:
         """Resposta que ninguém espera mais (chegou depois do timeout)."""
         if msg["type"] == "JOIN_OK" and self.player is not None:
+            # um JOIN_OK atrasado pode ser o rejoin: deixa o player decidir
             self.player.on_late_join_ok(conn, msg)
             return
         log.debug("Resposta %s de %s sem pedido pendente (atrasada); ignorada", msg["type"], conn.peer_id)
@@ -176,6 +179,7 @@ class MessageRouter:
         ref = msg.get("ref_msg_id")
         log.warning("ERROR recebido de %s: code=%s message=%s", conn.peer_id, codigo, msg.get("message"))
         if codigo == ERR_UNKNOWN_TYPE and isinstance(ref, str) and conn.recent_sent.get(ref) == "CHAT":
+            # o par não entende CHAT: desliga o chat só para essa conexão
             conn.chat_disabled = True
             log.info("%s não entende CHAT; chat desligado para ele", conn.peer_id)
         # se era resposta a um pedido nosso, acorda quem esperava
