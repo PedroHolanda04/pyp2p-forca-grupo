@@ -63,6 +63,7 @@
 
 \newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
 \newcolumntype{C}[1]{>{\centering\arraybackslash}p{#1}}
+\newcolumntype{R}[1]{>{\raggedleft\arraybackslash}p{#1}}
 
 % -----------------------------------------------------------------------------
 % Cabecalho e rodape
@@ -122,9 +123,10 @@ Python 3.10, sem bibliotecas externas e executado em Linux. Os peers se
 descobrem por um servidor Rendezvous, mantêm uma malha TCP entre si, e um deles
 assume o papel de host da partida, guardando o estado autoritativo. Este
 relatório apresenta a arquitetura, os protocolos Peer--Rendezvous e Peer--Peer
-com exemplos de mensagens reais, as regras do jogo e as instruções de execução:
-requisitos mínimos, ausência de etapa de compilação, bibliotecas e passo a
-passo.
+com exemplos de mensagens reais, as regras do jogo, o tratamento de falhas, os
+bônus implementados (chat na partida e testes unitários) e as instruções de
+execução: requisitos mínimos, ausência de etapa de compilação, bibliotecas e
+passo a passo.
 \end{abstract}
 
 \tableofcontents
@@ -135,16 +137,18 @@ passo.
 
 O trabalho é um jogo da forca sem servidor de jogo. O único elemento central
 é um servidor \emph{Rendezvous}, que apenas registra quem está online e devolve
-a lista de participantes de um \emph{namespace}; não há relé de mensagens nem
-autoridade central durante a partida. O Rendezvous faz o papel de mediação
-e a malha TCP faz o papel da rede virtual.
+a lista de participantes de um \emph{namespace}; ele não repassa mensagens e não
+participa da partida. O Rendezvous faz o papel de mediação e a malha TCP faz o
+papel da rede virtual.
 
 Estão implementados: o protocolo Peer--Rendezvous (REGISTER, DISCOVER,
 UNREGISTER) com TTL e \emph{refresh}; a malha Peer--Peer com handshake,
 desempate de conexões duplicadas, PING/PONG, RTT e reconexão com
 \emph{backoff}; o lobby e a partida (GAME\_LIST, JOIN, GAME\_START, STATE,
 GUESS, GAME\_OVER); as regras da forca com turnos e pontuação; o tratamento das
-falhas; a CLI e os logs; e, como bônus, o chat na partida.
+falhas; a CLI e os logs; e, como bônus, o chat na partida
+(Seção~\ref{sec:chat}) e os testes unitários de \texttt{hangman.py}
+(Seção~\ref{sec:testes}).
 
 % =============================================================================
 \section{Arquitetura da solução}
@@ -164,8 +168,9 @@ O sistema tem duas camadas, ambas sobre TCP:
 
 Dentro da malha, a partida forma uma estrela temporária: quem executa
 \texttt{/create} vira host e passa a ser o único dono do estado oficial; os
-jogadores enviam palpites a ele e recebem o estado atualizado. Ao fim da
-partida a estrela desaparece e resta a malha.
+jogadores enviam palpites a ele e recebem o estado atualizado. O host é um peer
+como os outros, e não um servidor: ao fim da partida a estrela desaparece e
+resta a malha.
 
 \begin{figure}[htbp]
 \centering
@@ -179,10 +184,10 @@ partida a estrela desaparece e resta a malha.
              |                 |                 |
           alice              bob               carol
              |                 |                 |
-             +------ TCP -------+------- TCP ------+
+             +------ TCP ------+------ TCP ------+
              |                 |                 |
-             +====== host da partida (estrela) ===+
-                GAME_START / STATE / GUESS / GAME_OVER
+             +==== host da partida (estrela) ====+
+               GAME_START / STATE / GUESS / GAME_OVER
 \end{verbatim}
 \caption{O Rendezvous apenas apresenta os peers; a malha é direta e a partida
 usa uma estrela temporária.}
@@ -190,8 +195,9 @@ usa uma estrela temporária.}
 \end{figure}
 
 A identidade de um peer é \texttt{name@namespace} (por exemplo,
-\texttt{alice@CIC}), com 1 a 64 caracteres e sem \texttt{@}, \texttt{/} ou
-espaços nas pontas. O \texttt{game\_id} é \texttt{<host>/<8 hex>} (por exemplo,
+\texttt{alice@CIC}); \texttt{name} e \texttt{namespace} têm de 1 a 64
+caracteres cada, sem \texttt{@}, \texttt{/} ou espaços nas pontas. O
+\texttt{game\_id} é \texttt{<host>/<8 hex>} (por exemplo,
 \texttt{alice@CIC/3f9a2c1b}). O campo \texttt{ttl} vale sempre 1 e não
 decrementa: uma mensagem ou é entregue ao destino, ou é recusada com
 \texttt{not\_for\_me}.
@@ -201,7 +207,7 @@ decrementa: uma mensagem ou é entregue ao destino, ou é recusada com
 O código está em \texttt{src/}, com um módulo por responsabilidade.
 
 {\footnotesize
-\begin{longtable}{L{4.8cm}L{7.5cm}L{1.9cm}}
+\begin{longtable}{L{5.2cm}L{8.8cm}}
 \caption{Módulos do programa.}\label{tab:modulos}\\
 \toprule
 \textbf{Módulo} & \textbf{Responsabilidade}\\
@@ -230,13 +236,15 @@ duplicadas, BYE.\\
 \midrule
 \texttt{keep\_alive.py} & PING/PONG, RTT e detecção de STALE.\\
 \midrule
-\texttt{game\_host.py} & Estados do host, lobby, turnos, STATE e GAME\_OVER.\\
+\texttt{game\_host.py} & Estados do host, lobby, turnos, STATE, GAME\_OVER e
+repasse do chat.\\
 \midrule
 \texttt{game\_player.py} & Estados do jogador, STATE por \texttt{seq}, rejoin.\\
 \midrule
-\texttt{hangman.py} & Regras puras: normalização, vidas, turnos e pontuação.\\
+\texttt{hangman.py} & Regras puras, sem rede: normalização, vidas, turnos e
+pontuação.\\
 \midrule
-\texttt{cli.py} & Leitura do teclado em thread separada.\\
+\texttt{cli.py} & Comandos e saída na tela; teclado lido em thread separada.\\
 \midrule
 \texttt{lan\_discovery.py}, \texttt{nat.py}, \texttt{visual.py} & Anúncio
 multicast na LAN, diagnóstico de NAT/WSL e cores da interface.\\
@@ -244,25 +252,39 @@ multicast na LAN, diagnóstico de NAT/WSL e cores da interface.\\
 \end{longtable}
 }
 
-\subsection{Concorrência e máquinas de estado}
+\subsection{Concorrência e máquinas de estado}\label{sec:concorrencia}
 
 Tudo roda em um único laço \texttt{asyncio}: cada conexão tem uma tarefa de
 leitura e um escritor serializado por fila, e os temporizadores (DISCOVER,
 \emph{refresh}, PING, \emph{timeout} de turno e \emph{linger}) são agendados
-nesse mesmo laço, sem \emph{locks}. As únicas exceções são a leitura do teclado
-(que roda em thread porque \texttt{input()} bloqueia e apenas enfileira
-comandos) e DNS/NAT (executor padrão do \texttt{asyncio}).
+nesse mesmo laço, sem \emph{locks}. As únicas exceções são a resolução de nomes
+(DNS), feita no executor padrão do \texttt{asyncio}, e a leitura do teclado. O
+teclado é lido numa thread separada com \texttt{os.read(0, \dots)}, que só
+entrega cada linha ao laço com \texttt{call\_soon\_threadsafe}: dentro do laço,
+a leitura bloquearia o programa inteiro à espera de alguém digitar. O
+\texttt{os.read} foi escolhido no lugar de \texttt{input()} porque o
+\texttt{input()} segura o lock do \texttt{sys.stdin}, e uma thread presa nele
+pode travar a saída do processo no \texttt{/quit}.
 
-A tabela de peers usa cinco estados: \texttt{DISCOVERED}, \texttt{CONNECTING},
-\texttt{CONNECTED}, \texttt{STALE} e \texttt{GONE}. O \emph{backoff} é
-exponencial (\texttt{base\_backoff} $\times 2^n$, limitado a
-\texttt{max\_backoff}) e, após \texttt{max\_reconnect\_attempts} falhas, o peer
-vira GONE até reaparecer em um DISCOVER. O host tem os estados \texttt{IDLE},
-\texttt{OPEN}, \texttt{RUNNING} e \texttt{FINISHED}; o jogador tem
-\texttt{IDLE}, \texttt{JOINED}, \texttt{PLAYING} e \texttt{FINISHED}.
+A tabela de peers usa cinco estados: DISCOVERED, CONNECTING, CONNECTED, STALE e
+GONE. Uma conexão perdida deixa o peer em STALE, e ele é discado de novo com
+\emph{backoff} exponencial ($\texttt{base\_backoff} \times 2^n$, limitado a
+\texttt{max\_backoff}); depois de \texttt{max\_reconnect\_attempts} falhas, o
+peer vira GONE. Um peer GONE só volta a ser discado quando reaparece no
+DISCOVER: depois de ter sumido da lista, com o registro renovado ou com outro
+IP ou porta. A regra existe porque um peer que morre sem UNREGISTER continua na
+lista do Rendezvous até o TTL vencer, e não faz sentido discar para ele sem
+parar.
 
-Em \texttt{/quit}, Ctrl+C ou SIGTERM, a ordem é: GAME\_OVER ABORTED (se houver
-partida), BYE com espera de até 2 s por BYE\_OK e UNREGISTER.
+O host tem os estados IDLE, OPEN, RUNNING e FINISHED. FINISHED dura 60 s,
+durante os quais o host ainda responde GAME\_LIST\_OK com \texttt{status}
+FINISHED, e depois volta a IDLE. O jogador tem só IDLE, JOINED e PLAYING: ele
+volta a IDLE ao receber GAME\_OVER, ao sair com \texttt{/leave} ou quando o
+host cai.
+
+Em \texttt{/quit}, Ctrl+C ou SIGTERM, o peer encerra a partida (GAME\_OVER
+ABORTED, se é host) ou sai dela (LEAVE, se é jogador), manda BYE a todos e faz
+UNREGISTER; a ordem completa está na Seção~\ref{sec:encerramento}.
 
 % =============================================================================
 \section{Protocolo Peer--Rendezvous}
@@ -282,7 +304,9 @@ aceita exatamente um comando por conexão. As respostas usam
 \midrule
 REGISTER & \texttt{namespace}, \texttt{name}, \texttt{port}, \texttt{ttl} &
 \texttt{ip}, \texttt{ttl}, \texttt{port}\\
+\midrule
 DISCOVER & \texttt{namespace} (opcional) & lista \texttt{peers}\\
+\midrule
 UNREGISTER & \texttt{namespace}, \texttt{name}, \texttt{port} & apenas
 \texttt{status=OK}\\
 \bottomrule
@@ -305,10 +329,19 @@ UNREGISTER & \texttt{namespace}, \texttt{name}, \texttt{port} & apenas
 
 O registro é \emph{soft-state}: sem UNREGISTER o registro expira ao fim do TTL,
 e o peer renova na metade do TTL (3600 s por padrão). O peer não declara o
-próprio IP, o servidor usa o IP de origem da conexão, que atrás de NAT é o IP
-público do roteador; a resposta do REGISTER é a única forma de descobri-lo. O
-servidor limita 50 requisições por minuto por IP, então o cliente aplica uma
-cota local de 40 por minuto (vários peers podem compartilhar o mesmo NAT).
+próprio IP: o servidor usa o IP de origem da conexão, que atrás de NAT é o IP
+público do roteador, e a resposta do REGISTER é a única forma de descobri-lo.
+Se um DISCOVER volta com \texttt{peer\_not\_registered} (registro expirado), o
+peer se registra de novo na hora.
+
+O servidor aceita 50 requisições por minuto por IP e bloqueia o IP por um
+minuto quando o limite é passado. No uso normal, um peer faz cerca de 3
+requisições por minuto (um DISCOVER a cada 20 s, mais o \emph{refresh}), bem
+abaixo disso. Mesmo assim, o cliente conta as próprias requisições e para em 40
+por minuto: a cota existe para conter um erro de laço sem espera, que
+estouraria o limite em segundos e, atrás de NAT, bloquearia também os outros
+peers da mesma rede, que dividem o mesmo IP público. O UNREGISTER do
+encerramento passa mesmo com a cota cheia.
 
 % =============================================================================
 \section{Protocolo Peer--Peer}
@@ -318,11 +351,12 @@ cota local de 40 por minuto (vários peers podem compartilhar o mesmo NAT).
 
 Cada mensagem é um objeto JSON em uma linha UTF-8, com os campos da
 Tabela~\ref{tab:envelope}; o limite é 32 KiB por linha. A ordem de validação no
-receptor é: \texttt{type}, \texttt{ttl} (diferente de 1 é descartado sem
-resposta), nunca responder a um ERROR, envelope (\texttt{src} coerente com a
-conexão e \texttt{dst} igual ao próprio peer, senão \texttt{bad\_request} ou
-\texttt{not\_for\_me}), campos do tipo, resposta pendente por \texttt{msg\_id} e
-só então o despacho.
+receptor é: \texttt{type}; \texttt{ttl} (diferente de 1 é descartado sem
+resposta); nunca responder a um ERROR; tipo conhecido (senão
+\texttt{unknown\_type}); campos do envelope; \texttt{dst} igual ao próprio peer
+(senão \texttt{not\_for\_me}); \texttt{src} igual ao peer daquela conexão
+(senão \texttt{bad\_request}); campos do tipo; resposta pendente por
+\texttt{msg\_id}; e só então o despacho.
 
 \begin{table}[H]
 \centering
@@ -353,9 +387,10 @@ ausentes em HELLO, HELLO\_OK, PING e PONG.\\
 Quem abre a conexão manda HELLO e quem aceita responde HELLO\_OK; antes disso
 nenhuma outra mensagem é aceita. As duas mensagens não levam \texttt{src} e
 \texttt{dst} (o par já está identificado pelo TCP) e anunciam a versão e as
-features. O programa anuncia \texttt{hangman} e \texttt{chat}.
+\emph{features}. O programa anuncia \texttt{hangman} e \texttt{chat}; a segunda
+é a do bônus da Seção~\ref{sec:chat}.
 
-\begin{lstlisting}[caption={Handshake entre bob (cliente) e alice (servidor).}]
+\begin{lstlisting}[caption={Handshake entre bob (cliente) e alice (servidor).}\label{lst:hello}]
 {"type":"HELLO","msg_id":"5d1c...","peer_id":"bob@CIC",
  "version":"1.0","features":["hangman","chat"],"ttl":1}
 
@@ -378,8 +413,10 @@ RTT é medido na aplicação (média dos últimos 10). Após
 \texttt{ping\_miss\_limit} (3) PINGs sem resposta a conexão vira STALE.
 
 \begin{lstlisting}[caption={PING e PONG.}]
-{"type":"PING","msg_id":"a91b...","ttl":1,"timestamp":"2026-11-14T14:32:01.120Z"}
-{"type":"PONG","msg_id":"a91b...","ttl":1,"timestamp":"2026-11-14T14:32:01.120Z"}
+{"type":"PING","msg_id":"a91b...","ttl":1,
+ "timestamp":"2026-11-14T14:32:01.120Z"}
+{"type":"PONG","msg_id":"a91b...","ttl":1,
+ "timestamp":"2026-11-14T14:32:01.120Z"}
 \end{lstlisting}
 
 \subsection{Lobby: GAME\_LIST e JOIN}
@@ -409,46 +446,57 @@ porque sair é idempotente.
 
 \subsection{Partida: mensagens e turnos}
 
-\texttt{/start} envia GAME\_START a cada jogador e, logo depois, o STATE com
-\texttt{seq=1}. O GAME\_START revela o comprimento e o SHA-256 da palavra
-normalizada, mas não a palavra: no GAME\_OVER o jogador recalcula o hash e
-detecta um host que tenha trocado a palavra (\emph{hash OK} ou
-\emph{host cheated} no log).
+\texttt{/start} envia GAME\_START a cada jogador e, logo depois, o primeiro
+STATE, com \texttt{seq=1}. O GAME\_START fixa a ordem dos turnos
+(\texttt{players}), as vidas e o tempo de cada turno (\texttt{turn\_timeout}),
+e revela o comprimento e o SHA-256 da palavra normalizada, mas não a palavra:
+no GAME\_OVER o jogador recalcula o hash e detecta um host que tenha trocado a
+palavra (\emph{hash OK} ou \emph{host cheated} no log).
 
-\begin{lstlisting}[caption={Início de partida com ``banana'' e primeiro STATE.}]
+\begin{lstlisting}[caption={Início de partida com ``banana'': GAME\_START e o primeiro STATE.}]
 {"type":"GAME_START","msg_id":"1b2c...","src":"alice@CIC","dst":"bob@CIC",
  "ttl":1,"timestamp":"2026-11-14T14:32:30.000Z",
  "game_id":"alice@CIC/3f9a2c1b","players":["bob@CIC","carol@CIC"],
  "lives":6,"word_length":6,
- "word_hash":"b493d48364afe44d11c0165cf470a4164d1e2609911ef998be868d46ade3de4e"}
-{"type":"STATE","msg_id":"77aa...","src":"alice@CIC","dst":"carol@CIC",
- "ttl":1,"timestamp":"2026-11-14T14:32:37.010Z",
- "game_id":"alice@CIC/3f9a2c1b","seq":2,"masked":"b_____","wrong_letters":[],
- "lives":6,"turn":"carol@CIC","players":["bob@CIC","carol@CIC"],
- "last_guess":{"player":"bob@CIC","letter":"b","correct":true}}
+ "word_hash":"b493d48364afe44d11c0165cf470a4164d1e2609911ef998be868d46ade3de4e",
+ "turn_timeout":30}
+{"type":"STATE","msg_id":"3e4f...","src":"alice@CIC","dst":"bob@CIC",
+ "ttl":1,"timestamp":"2026-11-14T14:32:30.002Z",
+ "game_id":"alice@CIC/3f9a2c1b","seq":1,"masked":"______","wrong_letters":[],
+ "lives":6,"turn":"bob@CIC","players":["bob@CIC","carol@CIC"],
+ "last_guess":null}
 \end{lstlisting}
 
 O STATE é a única fonte de verdade: \texttt{seq} cresce de 1 em 1 e o jogador
 descarta STATE com \texttt{seq} menor ou igual ao último aplicado; além de
 \texttt{masked}, ele traz \texttt{wrong\_letters}, \texttt{lives},
-\texttt{turn}, \texttt{players} e \texttt{last\_guess} (que indica
-\texttt{timeout=true} quando a vez passou por tempo). O host gera uma mensagem
-por jogador, sempre pela conexão direta: é difusão na aplicação, não relé.
+\texttt{turn}, \texttt{players} e \texttt{last\_guess}, que vem \texttt{null}
+no primeiro STATE e indica \texttt{timeout: true} quando a vez passou por
+tempo. O host gera uma mensagem por jogador, sempre pela conexão direta: é
+difusão na aplicação, não relé.
 
-O GUESS leva \texttt{letter} ou \texttt{word}, nunca os dois. Recusas
-(\texttt{not\_your\_turn}, \texttt{game\_not\_running}, \texttt{invalid\_letter},
-\texttt{letter\_already\_used}, \texttt{invalid\_word}) não consomem o turno e
-não geram STATE. Ao terminar, o host manda GAME\_OVER com \texttt{WON},
-\texttt{LOST} ou \texttt{ABORTED}, a palavra, o vencedor (só em WON) e o placar
-completo; em WON e LOST o GUESS\_RESULT da jogada final vem antes.
+O GUESS leva \texttt{letter} ou \texttt{word}, nunca os dois, e só o autor
+recebe o GUESS\_RESULT; o efeito da jogada chega a todos pelo STATE seguinte.
+Recusas (\texttt{not\_your\_turn}, \texttt{game\_not\_running},
+\texttt{invalid\_letter}, \texttt{letter\_already\_used},
+\texttt{invalid\_word}) não consomem o turno e não geram STATE. Ao terminar, o
+host manda GAME\_OVER com WON, LOST ou ABORTED, a palavra, o vencedor (só em
+WON) e o placar completo; em WON e LOST o GUESS\_RESULT da jogada final vem
+antes. ABORTED leva \texttt{reason: host\_shutdown}, quando o host cancela ou
+sai, ou \texttt{no\_players}, quando não sobra jogador.
 
-\begin{lstlisting}[caption={Palpite certo e fim de partida.}]
+\begin{lstlisting}[caption={Primeira jogada de bob, o STATE que ela gera e o fim da partida.}\label{lst:jogada}]
 {"type":"GUESS","msg_id":"9c0d...","src":"bob@CIC","dst":"alice@CIC",
  "ttl":1,"timestamp":"2026-11-14T14:32:37.000Z",
  "game_id":"alice@CIC/3f9a2c1b","letter":"b"}
 {"type":"GUESS_RESULT","msg_id":"9c0d...","src":"alice@CIC","dst":"bob@CIC",
  "ttl":1,"timestamp":"2026-11-14T14:32:37.005Z",
  "game_id":"alice@CIC/3f9a2c1b","accepted":true,"correct":true}
+{"type":"STATE","msg_id":"77aa...","src":"alice@CIC","dst":"carol@CIC",
+ "ttl":1,"timestamp":"2026-11-14T14:32:37.010Z",
+ "game_id":"alice@CIC/3f9a2c1b","seq":2,"masked":"b_____","wrong_letters":[],
+ "lives":6,"turn":"carol@CIC","players":["bob@CIC","carol@CIC"],
+ "last_guess":{"player":"bob@CIC","letter":"b","correct":true}}
 
 {"type":"GAME_OVER","msg_id":"ff10...","src":"alice@CIC","dst":"bob@CIC",
  "ttl":1,"timestamp":"2026-11-14T14:32:50.000Z",
@@ -484,7 +532,274 @@ incoerente com a conexão.\\
 Um ERROR nunca gera resposta, para não criar laço, e leva
 \texttt{ref\_msg\_id} quando possível. O encerramento limpo usa BYE (motivos
 \texttt{shutdown}, \texttt{duplicate} e \texttt{gone}) com espera de até 2 s por
-BYE\_OK.
+BYE\_OK; a ordem completa do \texttt{/quit} está na
+Seção~\ref{sec:encerramento}.
+
+\subsection{Chat na partida (bônus)}\label{sec:chat}
+
+A especificação lista como bônus o chat na partida, com CHAT difundido pelo
+host, mas não define o formato da mensagem. O formato adotado segue o modelo do
+STATE: o jogador manda CHAT ao host, e o host gera uma mensagem nova para cada
+um dos outros jogadores, com o campo \texttt{from} indicando quem falou. Também
+aqui é difusão na aplicação, não relé: o \texttt{ttl} continua 1, cada mensagem
+vai pela conexão direta entre host e jogador, e o \texttt{dst} é sempre o
+vizinho que recebe.
+
+\begin{lstlisting}[caption={carol fala no chat e alice repassa a fala para bob.}]
+{"type":"CHAT","msg_id":"4d2e...","src":"carol@CIC","dst":"alice@CIC",
+ "ttl":1,"timestamp":"2026-11-14T14:32:46.000Z",
+ "game_id":"alice@CIC/3f9a2c1b","text":"vai de n, bob"}
+{"type":"CHAT","msg_id":"8a31...","src":"alice@CIC","dst":"bob@CIC",
+ "ttl":1,"timestamp":"2026-11-14T14:32:46.003Z",
+ "game_id":"alice@CIC/3f9a2c1b","from":"carol@CIC","text":"vai de n, bob"}
+\end{lstlisting}
+
+\begin{itemize}[leftmargin=1.2cm]
+  \item \textbf{Negociação:} a \emph{feature} \texttt{chat} vai no HELLO e no
+        HELLO\_OK (Listing~\ref{lst:hello}). O host só manda CHAT a quem
+        anunciou \texttt{chat}, e quem anunciou mas respondeu ERROR
+        \texttt{unknown\_type} a um CHAT deixa de receber. Um cliente sem chat
+        nunca recebe a mensagem, então a interoperabilidade não muda.
+  \item \textbf{Quem fala:} só quem está na partida, do JOIN ao GAME\_OVER. O
+        jogador fala pelo host; o próprio host também fala, e a fala dele vai
+        para todos os jogadores com \texttt{from} igual a ele. CHAT de quem não
+        é jogador da partida recebe ERROR \texttt{invalid\_state}.
+  \item \textbf{Limites:} até 300 caracteres e uma mensagem por segundo por
+        jogador; o excesso é descartado e registrado no log. O texto é limpo de
+        caracteres de controle e sequências ANSI, para que ninguém bagunce o
+        terminal dos outros.
+  \item \textbf{Efeito na partida:} nenhum. O chat não mexe em \texttt{seq},
+        turno nem vidas.
+\end{itemize}
+
+Na CLI, o comando é \texttt{/say <texto>}, e a fala aparece na tela de todos
+numa linha \texttt{[Chat] <carol@CIC> vai de n, bob}.
+
+% =============================================================================
+\section{Regras do jogo}\label{sec:regras}
+% =============================================================================
+
+As regras são as da especificação, fixadas para que clientes de grupos
+diferentes joguem entre si. Toda a lógica está em \texttt{hangman.py}, que não
+importa nada de rede; o \texttt{game\_host.py} chama essa lógica e difunde o
+resultado.
+
+\begin{enumerate}[leftmargin=1.2cm]
+  \item \textbf{O host não joga:} ele conhece a palavra e só arbitra. O
+        \texttt{/start} exige pelo menos um jogador.
+  \item \textbf{Palavra:} só letras \texttt{a--z}, de 3 a 20. O host normaliza
+        a palavra do \texttt{/create} (minúsculas, sem acentos) e recusa se
+        sobrar caractere inválido; o \texttt{word\_hash} é calculado sobre a
+        palavra já normalizada. Com \texttt{/create --random}, a palavra é
+        sorteada do \texttt{words.txt}.
+  \item \textbf{Vidas compartilhadas:} o modo é cooperativo, com uma forca só
+        para todos e \texttt{lives} vidas (6 por padrão).
+  \item \textbf{Turnos em rodízio:} a ordem é a de entrada na partida, que o
+        GAME\_START informa na lista \texttt{players}. Depois de qualquer
+        jogada aceita, certa ou errada, a vez passa ao próximo.
+  \item \textbf{Fim:} WON quando não sobra \texttt{\_} em \texttt{masked}, por
+        letra ou por palpite de palavra certo; LOST quando as vidas chegam a 0.
+        O vencedor (\texttt{winner}) é quem completou a palavra.
+  \item \textbf{Quem sai} durante a partida deixa o rodízio, e a partida
+        continua enquanto houver ao menos um jogador.
+\end{enumerate}
+
+A Tabela~\ref{tab:jogadas} resume o efeito de cada jogada.
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{L{3.5cm}L{8.0cm}L{2.0cm}}
+\toprule
+\textbf{Jogada} & \textbf{Efeito} & \textbf{Vez}\\
+\midrule
+Letra certa & Revela todas as ocorrências; 1 ponto por ocorrência. & Passa.\\
+\midrule
+Letra errada & Custa 1 vida; a letra vai para \texttt{wrong\_letters}. &
+Passa.\\
+\midrule
+Letra já tentada & Recusada com \texttt{letter\_already\_used}. & Não passa.\\
+\midrule
+Letra ou palavra inválida & Recusada com \texttt{invalid\_letter} ou
+\texttt{invalid\_word}. & Não passa.\\
+\midrule
+Palavra certa & WON; o jogador soma as letras ainda ocultas. & Fim.\\
+\midrule
+Palavra errada & Custa 1 vida e não revela nada; palavra de outro tamanho
+também conta como errada. & Passa.\\
+\midrule
+Jogada fora da vez & Recusada com \texttt{not\_your\_turn}. & Não passa.\\
+\midrule
+Sem jogada em \texttt{turn\_timeout} & O host difunde STATE com
+\texttt{last\_guess \{"player":\dots,"timeout":true\}}; não custa vida. &
+Passa.\\
+\bottomrule
+\end{tabular}
+\caption{Efeito de cada jogada.}
+\label{tab:jogadas}
+\end{table}
+
+No roteiro da Tabela~\ref{tab:partida} (Seção~\ref{sec:passos}), bob revela o
+\texttt{b} (1 ponto) e depois os dois \texttt{n} (2 pontos), e carol revela os
+três \texttt{a} (3 pontos): é o placar $3 \times 3$ do GAME\_OVER do
+Listing~\ref{lst:jogada}. Se, no lugar do \texttt{n}, bob tivesse mandado
+\texttt{/word banana}, somaria os mesmos 2 pontos das letras ainda ocultas.
+
+% =============================================================================
+\section{Tolerância a falhas}
+% =============================================================================
+
+\subsection{Quedas e reconexões}
+
+Uma queda é percebida do mesmo jeito para qualquer vizinho: três PINGs seguidos
+sem PONG (a conexão vira STALE) ou o socket fechado. Quando o processo do outro
+lado morre, mesmo com \texttt{kill -9}, o sistema operacional fecha a conexão e
+a queda é percebida na hora; os três PINGs cobrem o caso em que a máquina some
+sem fechar nada, como um cabo puxado ou um processo congelado. A
+Tabela~\ref{tab:falhas} resume o que o programa faz em cada caso.
+
+{\small
+\begin{longtable}{L{2.5cm}L{3.5cm}L{7.8cm}}
+\caption{Falhas tratadas e o que o programa faz.}\label{tab:falhas}\\
+\toprule
+\textbf{Evento} & \textbf{Detecção} & \textbf{O que acontece}\\
+\midrule
+\endfirsthead
+\toprule
+\textbf{Evento} & \textbf{Detecção} & \textbf{O que acontece}\\
+\midrule
+\endhead
+Jogador cai & 3 PINGs sem PONG ou socket fechado & O host tira o jogador do
+rodízio e manda STATE aos que ficaram; se era a vez dele, a vez passa. Se não
+sobra ninguém, a partida termina com ABORTED (\texttt{no\_players}).\\
+\midrule
+Jogador volta & JOIN de quem já jogou, com a partida RUNNING & O host responde
+JOIN\_OK com \texttt{rejoin:true}, seguido do STATE corrente; o jogador volta
+no fim do rodízio. O JOIN sai sozinho quando a conexão com o host volta, até 2
+minutos depois da queda; depois disso, \texttt{/join}.\\
+\midrule
+Host cai & 3 PINGs sem PONG ou socket fechado & Cada jogador encerra a partida
+localmente, mostra \texttt{Host alice@CIC unreachable - game aborted} e volta a
+IDLE. Não há migração de host.\\
+\midrule
+Host encerra & GAME\_OVER ABORTED (\texttt{host\_shutdown}) & Os jogadores
+voltam a IDLE; no \texttt{/quit} do host, o BYE chega depois do GAME\_OVER.\\
+\midrule
+STATE fora de ordem & $\texttt{seq} \le \text{último aplicado}$ & O jogador
+descarta e registra em DEBUG.\\
+\midrule
+Palavra trocada & $\texttt{sha256(word)} \neq \texttt{word\_hash}$ & O jogador
+registra WARNING \texttt{host cheated: hash mismatch}.\\
+\midrule
+Rendezvous fora do ar & Erro no REGISTER ou no DISCOVER & As conexões
+existentes continuam (a tabela de peers só é reconciliada depois de um DISCOVER
+que deu certo), e a tentativa se repete no próximo ciclo.\\
+\midrule
+Peer sai do Rendezvous & Ausente do DISCOVER & Vira GONE, e a conexão com ele é
+fechada com BYE.\\
+\bottomrule
+\end{longtable}
+}
+
+Na malha, o peer de uma conexão perdida fica em STALE e é discado de novo com
+\emph{backoff} exponencial, como descrito na Seção~\ref{sec:concorrencia}. Se a
+conexão com o host é trocada por uma nova no meio da partida, o jogador
+reafirma a participação com um JOIN: se o host não tinha percebido a queda, ele
+só devolve o STATE corrente; se tinha tirado o jogador do rodízio, põe de
+volta.
+
+\subsection{Encerramento ordenado}\label{sec:encerramento}
+
+\texttt{/quit}, Ctrl+C e SIGTERM seguem o mesmo caminho, na ordem do cenário 10
+da especificação:
+
+\begin{enumerate}[leftmargin=1.2cm]
+  \item o peer para a descoberta e as discagens e fecha a porta de escuta;
+  \item se é host de uma partida, manda GAME\_OVER ABORTED
+        (\texttt{host\_shutdown}) aos jogadores; se é jogador, manda LEAVE ao
+        host e espera o LEAVE\_OK por até 2 s;
+  \item manda BYE (\texttt{shutdown}) a todos os vizinhos ao mesmo tempo e
+        espera cada BYE\_OK por até 2 s;
+  \item faz o UNREGISTER no Rendezvous, que passa mesmo com a cota local cheia.
+\end{enumerate}
+
+Cada conexão tem uma fila de saída própria, então o GAME\_OVER sempre sai antes
+do BYE na mesma conexão. Quem recebe BYE com motivo \texttt{shutdown} marca o
+peer como GONE na hora, sem tentar reconectar.
+
+% =============================================================================
+\section{Testes}\label{sec:testes}
+% =============================================================================
+
+Os testes ficam em \texttt{tests/unit} e usam só o \texttt{unittest} da
+biblioteca padrão. Nenhum deles usa a rede: o módulo de apoio dos testes faz
+\texttt{bind}, \texttt{connect}, \texttt{listen}, \texttt{sendto} e a resolução
+de nomes levantarem erro, e os cenários com vários peers rodam com conexões
+falsas em memória. Por isso a suíte roda em qualquer máquina, em menos de um
+segundo:
+
+\begin{lstlisting}[caption={Execução da suíte, na raiz do projeto.}\label{lst:testes}]
+python3 -m unittest discover -s tests/unit
+.......................................................... (um ponto por teste)
+----------------------------------------------------------------------
+Ran 172 tests in 0.506s
+
+OK
+\end{lstlisting}
+
+Os testes de \texttt{hangman.py}, um dos bônus da especificação, são 27 e
+cobrem as regras da Seção~\ref{sec:regras} uma a uma: normalização (minúsculas,
+sem acento) e validade da palavra; o hash de ``banana'', igual ao do exemplo da
+especificação; o rodízio, inclusive quando sai quem está na vez e quando alguém
+volta; letra certa, errada, repetida e inválida; jogada fora da vez; palpite de
+palavra certo, errado e de outro tamanho; vitória pela última letra; derrota
+quando acabam as vidas; nenhuma jogada depois do fim; e \emph{timeout} que
+passa a vez sem tirar vida. A Tabela~\ref{tab:testes} mostra o restante da
+suíte.
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{L{4.8cm}R{1.4cm}L{7.6cm}}
+\toprule
+\textbf{Arquivo} & \textbf{Testes} & \textbf{O que cobre}\\
+\midrule
+\texttt{test\_hangman.py} & 27 & Regras da forca (bônus).\\
+\midrule
+\texttt{test\_cenarios\_memoria.py} & 38 & Cenários 1 a 10 da especificação com
+host e jogadores em memória; chat, lobby e JOIN\_ERR.\\
+\midrule
+\texttt{test\_protocol.py} & 26 & Envelope, JSON por linha, UTF-8, limite de 32
+KiB, \texttt{bad\_json} e limpeza de texto.\\
+\midrule
+\texttt{test\_flavour\_cli.py} & 23 & Comandos da CLI, diagnóstico de NAT,
+anúncio na LAN e escolha do endereço para discar.\\
+\midrule
+\texttt{test\_router.py} & 18 & Códigos de erro, ERROR sem contra-resposta e
+espera de respostas por \texttt{msg\_id}.\\
+\midrule
+\texttt{test\_peer\_table.py} & 17 & Estados dos peers, reconciliação com o
+DISCOVER, \emph{backoff} e GONE.\\
+\midrule
+\texttt{test\_rdv\_config.py} & 10 & Respostas do Rendezvous, cota local,
+bloqueio do servidor e \texttt{config.json}.\\
+\midrule
+\texttt{test\_keepalive.py} & 6 & PING/PONG, RTT (média dos últimos 10) e STALE
+após 3 PINGs sem PONG.\\
+\midrule
+\texttt{test\_tiebreak.py} & 6 & Desempate de conexões duplicadas.\\
+\midrule
+\texttt{test\_words.py} & 2 & Palavras do \texttt{words.txt}.\\
+\midrule
+\textbf{Total} & \textbf{172} & \\
+\bottomrule
+\end{tabular}
+\caption{Testes por arquivo.}
+\label{tab:testes}
+\end{table}
+
+Esses testes conferem a lógica de cada peer. A troca de mensagens por TCP de
+verdade é conferida rodando os peers como na Seção~\ref{sec:passos}.
 
 % =============================================================================
 \section{Requisitos e instruções de execução}
@@ -529,11 +844,12 @@ Terminal & Um terminal interativo por peer.\\
 \textbf{Nenhuma biblioteca de terceiros.} Tudo vem da biblioteca padrão:
 \texttt{asyncio} (laço, TCP, timers), \texttt{socket} (IPv4, multicast, NAT),
 \texttt{json}, \texttt{logging}, \texttt{argparse}, \texttt{hashlib}
-(SHA-256), \texttt{secrets} e \texttt{uuid}, \texttt{datetime},
-\texttt{ipaddress}, \texttt{unicodedata} e \texttt{re},
+(SHA-256), \texttt{secrets}, \texttt{uuid} e \texttt{random},
+\texttt{datetime}, \texttt{ipaddress}, \texttt{unicodedata} e \texttt{re},
 \texttt{collections}, \texttt{dataclasses}, \texttt{signal},
-\texttt{threading}, \texttt{time} e \texttt{os}. Portanto não há nada para
-instalar via \texttt{pip}.
+\texttt{threading}, \texttt{time}, \texttt{os}, \texttt{sys} e \texttt{errno};
+os testes usam \texttt{unittest}. Portanto não há nada para instalar via
+\texttt{pip}.
 
 Se o interpretador não estiver presente, a instalação é pelo gerenciador da
 distribuição:
@@ -545,7 +861,7 @@ python3 --version    # precisa ser 3.10 ou maior
 sudo apt install -y git   # opcional, só para scripts/rdv_local.sh
 \end{lstlisting}
 
-\subsection{Passos para executar}
+\subsection{Passos para executar}\label{sec:passos}
 
 \textbf{1.)} Entre na raiz do projeto e confira o interpretador.
 
@@ -554,7 +870,6 @@ sudo apt install -y git   # opcional, só para scripts/rdv_local.sh
 
 \begin{lstlisting}[caption={Rendezvous local e três peers, em quatro terminais.}]
 bash scripts/rdv_local.sh 8080
-
 python3 src/main.py --rdv-host 127.0.0.1 --name alice --listen-port 8081
 python3 src/main.py --rdv-host 127.0.0.1 --name bob   --listen-port 8082
 python3 src/main.py --rdv-host 127.0.0.1 --name carol --listen-port 8083
@@ -573,13 +888,23 @@ servidor público.
 \textbf{Peer} & \textbf{Comando} & \textbf{Efeito}\\
 \midrule
 alice & \texttt{/create banana} & Cria a partida; alice vira host e não joga.\\
+\midrule
 bob & \texttt{/games} & Lista partidas abertas nos vizinhos.\\
+\midrule
 bob & \texttt{/join alice@CIC} & Entra na partida.\\
+\midrule
 carol & \texttt{/join alice@CIC} & Entra na partida.\\
+\midrule
 alice & \texttt{/start} & Começa; o primeiro turno é de bob.\\
+\midrule
 bob & \texttt{/guess b} & Palpite de letra.\\
+\midrule
 carol & \texttt{/guess a} & Palpite de letra.\\
+\midrule
+carol & \texttt{/say vai de n, bob} & Fala no chat da partida (bônus).\\
+\midrule
 bob & \texttt{/guess n} & Completa ``banana''; a partida termina.\\
+\midrule
 qualquer & \texttt{/status} & Forca, vidas, turno e placar.\\
 \bottomrule
 \end{tabular}
@@ -587,13 +912,17 @@ qualquer & \texttt{/status} & Forca, vidas, turno e placar.\\
 \label{tab:partida}
 \end{table}
 
-Para sair do jeito certo use \texttt{/quit} ou Ctrl+C: o peer encerra a
-partida, manda BYE e faz UNREGISTER. Para gravar o JSON de cada mensagem:
+Para sair do jeito certo use \texttt{/quit} ou Ctrl+C: o peer encerra ou deixa
+a partida, manda BYE e faz UNREGISTER (Seção~\ref{sec:encerramento}). Para
+gravar o JSON de cada mensagem:
 
 \begin{lstlisting}[caption={Log completo e configuração alternativa.}]
 python3 src/main.py --name alice --log-file alice.log --log-level DEBUG
 python3 src/main.py --config config.hamachi.json
 \end{lstlisting}
+
+\textbf{4.)} Para rodar os testes automáticos, use o comando do
+Listing~\ref{lst:testes} na raiz do projeto.
 
 A precedência da configuração é: padrões do código, \texttt{config.json} e
 linha de comando (qualquer chave pode ser sobrescrita). As chaves principais
@@ -603,11 +932,11 @@ estão na Tabela~\ref{tab:config}.
 \begin{longtable}{L{5.2cm}L{1.8cm}L{6.2cm}}
 \caption{Chaves de \texttt{config.json}.}\label{tab:config}\\
 \toprule
-\textbf{Chave} & \textbf{PADRÃO} & \textbf{Descrição}\\
+\textbf{Chave} & \textbf{Padrão} & \textbf{Descrição}\\
 \midrule
 \endfirsthead
 \toprule
-\textbf{Chave} & \textbf{PADRÃO} & \textbf{Descrição}\\
+\textbf{Chave} & \textbf{Padrão} & \textbf{Descrição}\\
 \midrule
 \endhead
 \texttt{rdv\_host}, \texttt{rdv\_port} & 8080 & Endereço do Rendezvous
@@ -647,7 +976,7 @@ quem o hospeda.
 \begin{table}[H]
 \centering
 \small
-\begin{tabular}{L{9.4cm}L{4.2cm}}
+\begin{tabular}{L{8.4cm}L{5.2cm}}
 \toprule
 \textbf{Situação} & \textbf{Funciona?}\\
 \midrule
