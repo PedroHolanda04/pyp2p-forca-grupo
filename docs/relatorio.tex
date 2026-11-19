@@ -147,8 +147,7 @@ desempate de conexões duplicadas, PING/PONG, RTT e reconexão com
 \emph{backoff}; o lobby e a partida (GAME\_LIST, JOIN, GAME\_START, STATE,
 GUESS, GAME\_OVER); as regras da forca com turnos e pontuação; o tratamento das
 falhas; a CLI e os logs; e, como bônus, o chat na partida
-(Seção~\ref{sec:chat}) e os testes unitários de \texttt{hangman.py}
-(Seção~\ref{sec:testes}).
+(Seção~\ref{sec:chat}).
 
 % =============================================================================
 \section{Arquitetura da solução}
@@ -284,7 +283,7 @@ host cai.
 
 Em \texttt{/quit}, Ctrl+C ou SIGTERM, o peer encerra a partida (GAME\_OVER
 ABORTED, se é host) ou sai dela (LEAVE, se é jogador), manda BYE a todos e faz
-UNREGISTER; a ordem completa está na Seção~\ref{sec:encerramento}.
+UNREGISTER.
 
 % =============================================================================
 \section{Protocolo Peer--Rendezvous}
@@ -532,8 +531,7 @@ incoerente com a conexão.\\
 Um ERROR nunca gera resposta, para não criar laço, e leva
 \texttt{ref\_msg\_id} quando possível. O encerramento limpo usa BYE (motivos
 \texttt{shutdown}, \texttt{duplicate} e \texttt{gone}) com espera de até 2 s por
-BYE\_OK; a ordem completa do \texttt{/quit} está na
-Seção~\ref{sec:encerramento}.
+BYE\_OK.
 
 \subsection{Chat na partida (bônus)}\label{sec:chat}
 
@@ -574,232 +572,6 @@ vizinho que recebe.
 
 Na CLI, o comando é \texttt{/say <texto>}, e a fala aparece na tela de todos
 numa linha \texttt{[Chat] <carol@CIC> vai de n, bob}.
-
-% =============================================================================
-\section{Regras do jogo}\label{sec:regras}
-% =============================================================================
-
-As regras são as da especificação, fixadas para que clientes de grupos
-diferentes joguem entre si. Toda a lógica está em \texttt{hangman.py}, que não
-importa nada de rede; o \texttt{game\_host.py} chama essa lógica e difunde o
-resultado.
-
-\begin{enumerate}[leftmargin=1.2cm]
-  \item \textbf{O host não joga:} ele conhece a palavra e só arbitra. O
-        \texttt{/start} exige pelo menos um jogador.
-  \item \textbf{Palavra:} só letras \texttt{a--z}, de 3 a 20. O host normaliza
-        a palavra do \texttt{/create} (minúsculas, sem acentos) e recusa se
-        sobrar caractere inválido; o \texttt{word\_hash} é calculado sobre a
-        palavra já normalizada. Com \texttt{/create --random}, a palavra é
-        sorteada do \texttt{words.txt}.
-  \item \textbf{Vidas compartilhadas:} o modo é cooperativo, com uma forca só
-        para todos e \texttt{lives} vidas (6 por padrão).
-  \item \textbf{Turnos em rodízio:} a ordem é a de entrada na partida, que o
-        GAME\_START informa na lista \texttt{players}. Depois de qualquer
-        jogada aceita, certa ou errada, a vez passa ao próximo.
-  \item \textbf{Fim:} WON quando não sobra \texttt{\_} em \texttt{masked}, por
-        letra ou por palpite de palavra certo; LOST quando as vidas chegam a 0.
-        O vencedor (\texttt{winner}) é quem completou a palavra.
-  \item \textbf{Quem sai} durante a partida deixa o rodízio, e a partida
-        continua enquanto houver ao menos um jogador.
-\end{enumerate}
-
-A Tabela~\ref{tab:jogadas} resume o efeito de cada jogada.
-
-\begin{table}[H]
-\centering
-\small
-\begin{tabular}{L{3.5cm}L{8.0cm}L{2.0cm}}
-\toprule
-\textbf{Jogada} & \textbf{Efeito} & \textbf{Vez}\\
-\midrule
-Letra certa & Revela todas as ocorrências; 1 ponto por ocorrência. & Passa.\\
-\midrule
-Letra errada & Custa 1 vida; a letra vai para \texttt{wrong\_letters}. &
-Passa.\\
-\midrule
-Letra já tentada & Recusada com \texttt{letter\_already\_used}. & Não passa.\\
-\midrule
-Letra ou palavra inválida & Recusada com \texttt{invalid\_letter} ou
-\texttt{invalid\_word}. & Não passa.\\
-\midrule
-Palavra certa & WON; o jogador soma as letras ainda ocultas. & Fim.\\
-\midrule
-Palavra errada & Custa 1 vida e não revela nada; palavra de outro tamanho
-também conta como errada. & Passa.\\
-\midrule
-Jogada fora da vez & Recusada com \texttt{not\_your\_turn}. & Não passa.\\
-\midrule
-Sem jogada em \texttt{turn\_timeout} & O host difunde STATE com
-\texttt{last\_guess \{"player":\dots,"timeout":true\}}; não custa vida. &
-Passa.\\
-\bottomrule
-\end{tabular}
-\caption{Efeito de cada jogada.}
-\label{tab:jogadas}
-\end{table}
-
-No roteiro da Tabela~\ref{tab:partida} (Seção~\ref{sec:passos}), bob revela o
-\texttt{b} (1 ponto) e depois os dois \texttt{n} (2 pontos), e carol revela os
-três \texttt{a} (3 pontos): é o placar $3 \times 3$ do GAME\_OVER do
-Listing~\ref{lst:jogada}. Se, no lugar do \texttt{n}, bob tivesse mandado
-\texttt{/word banana}, somaria os mesmos 2 pontos das letras ainda ocultas.
-
-% =============================================================================
-\section{Tolerância a falhas}
-% =============================================================================
-
-\subsection{Quedas e reconexões}
-
-Uma queda é percebida do mesmo jeito para qualquer vizinho: três PINGs seguidos
-sem PONG (a conexão vira STALE) ou o socket fechado. Quando o processo do outro
-lado morre, mesmo com \texttt{kill -9}, o sistema operacional fecha a conexão e
-a queda é percebida na hora; os três PINGs cobrem o caso em que a máquina some
-sem fechar nada, como um cabo puxado ou um processo congelado. A
-Tabela~\ref{tab:falhas} resume o que o programa faz em cada caso.
-
-{\small
-\begin{longtable}{L{2.5cm}L{3.5cm}L{7.8cm}}
-\caption{Falhas tratadas e o que o programa faz.}\label{tab:falhas}\\
-\toprule
-\textbf{Evento} & \textbf{Detecção} & \textbf{O que acontece}\\
-\midrule
-\endfirsthead
-\toprule
-\textbf{Evento} & \textbf{Detecção} & \textbf{O que acontece}\\
-\midrule
-\endhead
-Jogador cai & 3 PINGs sem PONG ou socket fechado & O host tira o jogador do
-rodízio e manda STATE aos que ficaram; se era a vez dele, a vez passa. Se não
-sobra ninguém, a partida termina com ABORTED (\texttt{no\_players}).\\
-\midrule
-Jogador volta & JOIN de quem já jogou, com a partida RUNNING & O host responde
-JOIN\_OK com \texttt{rejoin:true}, seguido do STATE corrente; o jogador volta
-no fim do rodízio. O JOIN sai sozinho quando a conexão com o host volta, até 2
-minutos depois da queda; depois disso, \texttt{/join}.\\
-\midrule
-Host cai & 3 PINGs sem PONG ou socket fechado & Cada jogador encerra a partida
-localmente, mostra \texttt{Host alice@CIC unreachable - game aborted} e volta a
-IDLE. Não há migração de host.\\
-\midrule
-Host encerra & GAME\_OVER ABORTED (\texttt{host\_shutdown}) & Os jogadores
-voltam a IDLE; no \texttt{/quit} do host, o BYE chega depois do GAME\_OVER.\\
-\midrule
-STATE fora de ordem & $\texttt{seq} \le \text{último aplicado}$ & O jogador
-descarta e registra em DEBUG.\\
-\midrule
-Palavra trocada & $\texttt{sha256(word)} \neq \texttt{word\_hash}$ & O jogador
-registra WARNING \texttt{host cheated: hash mismatch}.\\
-\midrule
-Rendezvous fora do ar & Erro no REGISTER ou no DISCOVER & As conexões
-existentes continuam (a tabela de peers só é reconciliada depois de um DISCOVER
-que deu certo), e a tentativa se repete no próximo ciclo.\\
-\midrule
-Peer sai do Rendezvous & Ausente do DISCOVER & Vira GONE, e a conexão com ele é
-fechada com BYE.\\
-\bottomrule
-\end{longtable}
-}
-
-Na malha, o peer de uma conexão perdida fica em STALE e é discado de novo com
-\emph{backoff} exponencial, como descrito na Seção~\ref{sec:concorrencia}. Se a
-conexão com o host é trocada por uma nova no meio da partida, o jogador
-reafirma a participação com um JOIN: se o host não tinha percebido a queda, ele
-só devolve o STATE corrente; se tinha tirado o jogador do rodízio, põe de
-volta.
-
-\subsection{Encerramento ordenado}\label{sec:encerramento}
-
-\texttt{/quit}, Ctrl+C e SIGTERM seguem o mesmo caminho, na ordem do cenário 10
-da especificação:
-
-\begin{enumerate}[leftmargin=1.2cm]
-  \item o peer para a descoberta e as discagens e fecha a porta de escuta;
-  \item se é host de uma partida, manda GAME\_OVER ABORTED
-        (\texttt{host\_shutdown}) aos jogadores; se é jogador, manda LEAVE ao
-        host e espera o LEAVE\_OK por até 2 s;
-  \item manda BYE (\texttt{shutdown}) a todos os vizinhos ao mesmo tempo e
-        espera cada BYE\_OK por até 2 s;
-  \item faz o UNREGISTER no Rendezvous, que passa mesmo com a cota local cheia.
-\end{enumerate}
-
-Cada conexão tem uma fila de saída própria, então o GAME\_OVER sempre sai antes
-do BYE na mesma conexão. Quem recebe BYE com motivo \texttt{shutdown} marca o
-peer como GONE na hora, sem tentar reconectar.
-
-% =============================================================================
-\section{Testes}\label{sec:testes}
-% =============================================================================
-
-Os testes ficam em \texttt{tests/unit} e usam só o \texttt{unittest} da
-biblioteca padrão. Nenhum deles usa a rede: o módulo de apoio dos testes faz
-\texttt{bind}, \texttt{connect}, \texttt{listen}, \texttt{sendto} e a resolução
-de nomes levantarem erro, e os cenários com vários peers rodam com conexões
-falsas em memória. Por isso a suíte roda em qualquer máquina, em menos de um
-segundo:
-
-\begin{lstlisting}[caption={Execução da suíte, na raiz do projeto.}\label{lst:testes}]
-python3 -m unittest discover -s tests/unit
-.......................................................... (um ponto por teste)
-----------------------------------------------------------------------
-Ran 172 tests in 0.506s
-
-OK
-\end{lstlisting}
-
-Os testes de \texttt{hangman.py}, um dos bônus da especificação, são 27 e
-cobrem as regras da Seção~\ref{sec:regras} uma a uma: normalização (minúsculas,
-sem acento) e validade da palavra; o hash de ``banana'', igual ao do exemplo da
-especificação; o rodízio, inclusive quando sai quem está na vez e quando alguém
-volta; letra certa, errada, repetida e inválida; jogada fora da vez; palpite de
-palavra certo, errado e de outro tamanho; vitória pela última letra; derrota
-quando acabam as vidas; nenhuma jogada depois do fim; e \emph{timeout} que
-passa a vez sem tirar vida. A Tabela~\ref{tab:testes} mostra o restante da
-suíte.
-
-\begin{table}[H]
-\centering
-\small
-\begin{tabular}{L{4.8cm}R{1.4cm}L{7.6cm}}
-\toprule
-\textbf{Arquivo} & \textbf{Testes} & \textbf{O que cobre}\\
-\midrule
-\texttt{test\_hangman.py} & 27 & Regras da forca (bônus).\\
-\midrule
-\texttt{test\_cenarios\_memoria.py} & 38 & Cenários 1 a 10 da especificação com
-host e jogadores em memória; chat, lobby e JOIN\_ERR.\\
-\midrule
-\texttt{test\_protocol.py} & 26 & Envelope, JSON por linha, UTF-8, limite de 32
-KiB, \texttt{bad\_json} e limpeza de texto.\\
-\midrule
-\texttt{test\_flavour\_cli.py} & 23 & Comandos da CLI, diagnóstico de NAT,
-anúncio na LAN e escolha do endereço para discar.\\
-\midrule
-\texttt{test\_router.py} & 18 & Códigos de erro, ERROR sem contra-resposta e
-espera de respostas por \texttt{msg\_id}.\\
-\midrule
-\texttt{test\_peer\_table.py} & 17 & Estados dos peers, reconciliação com o
-DISCOVER, \emph{backoff} e GONE.\\
-\midrule
-\texttt{test\_rdv\_config.py} & 10 & Respostas do Rendezvous, cota local,
-bloqueio do servidor e \texttt{config.json}.\\
-\midrule
-\texttt{test\_keepalive.py} & 6 & PING/PONG, RTT (média dos últimos 10) e STALE
-após 3 PINGs sem PONG.\\
-\midrule
-\texttt{test\_tiebreak.py} & 6 & Desempate de conexões duplicadas.\\
-\midrule
-\texttt{test\_words.py} & 2 & Palavras do \texttt{words.txt}.\\
-\midrule
-\textbf{Total} & \textbf{172} & \\
-\bottomrule
-\end{tabular}
-\caption{Testes por arquivo.}
-\label{tab:testes}
-\end{table}
-
-Esses testes conferem a lógica de cada peer. A troca de mensagens por TCP de
-verdade é conferida rodando os peers como na Seção~\ref{sec:passos}.
 
 % =============================================================================
 \section{Requisitos e instruções de execução}
@@ -913,16 +685,13 @@ qualquer & \texttt{/status} & Forca, vidas, turno e placar.\\
 \end{table}
 
 Para sair do jeito certo use \texttt{/quit} ou Ctrl+C: o peer encerra ou deixa
-a partida, manda BYE e faz UNREGISTER (Seção~\ref{sec:encerramento}). Para
+a partida, manda BYE e faz UNREGISTER. Para
 gravar o JSON de cada mensagem:
 
 \begin{lstlisting}[caption={Log completo e configuração alternativa.}]
 python3 src/main.py --name alice --log-file alice.log --log-level DEBUG
 python3 src/main.py --config config.hamachi.json
 \end{lstlisting}
-
-\textbf{4.)} Para rodar os testes automáticos, use o comando do
-Listing~\ref{lst:testes} na raiz do projeto.
 
 A precedência da configuração é: padrões do código, \texttt{config.json} e
 linha de comando (qualquer chave pode ser sobrescrita). As chaves principais
